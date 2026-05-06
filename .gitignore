@@ -9,8 +9,15 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+# Node / web builds
+node_modules/
+dist/
+server-dist/
+*.tsbuildinfo
 # Models (downloaded at install time, not committed)
 models/
+!digital-iris-web/models/
+!digital-iris-web/models/*.txt
 *.onnx
 *.bin
 *.ggml

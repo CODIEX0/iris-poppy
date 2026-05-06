@@ -25,6 +25,33 @@ speaker hardware. The voice, mic, camera, and animated face can also run
 without ROS through the `iris-desktop` runtime on Windows and Raspberry Pi
 Desktop OS.
 
+## Digital Iris Web
+
+Digital Iris Web is a separate web product in [digital-iris-web](digital-iris-web).
+It is not the physical robot runtime. It has its own React, Three.js, browser
+vision, voice, Node API, Docker, and model-provider setup so it can be shipped
+independently from the ROS and desktop projects.
+
+```bash
+cd digital-iris-web
+npm install
+cp .env.example .env
+npm run dev
+```
+
+Docker deployment is also self-contained:
+
+```bash
+cd digital-iris-web
+docker compose up --build
+```
+
+The web product supports Ollama plus user-provided API keys for OpenAI,
+Anthropic, Google Gemini, Groq, DeepSeek, Kimi/Moonshot, GLM/Zhipu, and Mistral.
+It also includes recommended Ollama model lists and scripts for publishing a
+Docker Hub image that contains the local open-weight models. See
+[digital-iris-web/README.md](digital-iris-web/README.md) for setup details.
+
 ## Run on the Iris robot
 
 Start with the desktop runtime when you want to test Iris's face, voice,
@@ -188,12 +215,15 @@ Say or type prompts such as:
 Iris, what can you see?
 Iris, look around.
 Iris, can you see me?
+Iris, what advice can you give me about what you see?
 ```
 
 Iris can track faces and, when the MobileNet SSD model is installed, name
 common objects such as person, bottle, chair, car, dog, cat, bicycle, bus,
-potted plant, sofa, train, and TV. The setup script downloads the object model
-under `~/.iris/models/object_detection`.
+potted plant, sofa, train, and TV. Sight-based questions are routed through
+Iris's thinking backend with the latest local vision context, so she can reason
+from the detections instead of only repeating a fixed scene sentence. The setup
+script downloads the object model under `~/.iris/models/object_detection`.
 
 ### Full ROS robot body runtime
 

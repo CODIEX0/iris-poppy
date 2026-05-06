@@ -52,11 +52,15 @@ class DeepgramAgent:
         self._viseme_index = 0
         self._input_muted_until = 0.0
         self._last_text_event: tuple[str, str, float] | None = None
-        self._last_prompt_context = ""
+        self._last_prompt_context = prompt
 
     def stop_from_thread(self) -> None:
-        if self._loop is not None and self._stop is not None:
+        if self._loop is None or self._stop is None or self._loop.is_closed():
+            return
+        try:
             self._loop.call_soon_threadsafe(self._stop.set)
+        except RuntimeError:
+            return
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -104,8 +108,11 @@ class DeepgramAgent:
         def callback(indata, frames, timestamp, status) -> None:
             if time.monotonic() < self._input_muted_until:
                 return
-            if self._loop is not None and self._audio_queue is not None:
-                self._loop.call_soon_threadsafe(self._audio_queue.put_nowait, bytes(indata))
+            if self._loop is not None and self._audio_queue is not None and not self._loop.is_closed():
+                try:
+                    self._loop.call_soon_threadsafe(self._audio_queue.put_nowait, bytes(indata))
+                except RuntimeError:
+                    return
 
         self._input_stream = sounddevice.RawInputStream(
             samplerate=self.input_sample_rate,

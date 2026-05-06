@@ -19,20 +19,20 @@ from iris_desktop.voice import OfflineRecognizer, SpeechOutput, estimate_duratio
 
 PROMPT = (
     "You are Iris, a friendly humanoid robot for kids and STEM demos. "
-    "Keep replies short, spoken, warm, and practical. You have OpenCV camera "
-    "vision that can track faces, notice profile faces, upper bodies, full "
-    "body shapes, eyes, smiles, hands, motion, lighting, and nearby object-sized "
-    "regions when the camera is enabled. When the local MobileNet SSD model is "
-    "installed, you can name common objects like person, bottle, chair, car, dog, "
-    "cat, bicycle, bus, and TV. Do not claim to identify who someone is. You can "
+    "Keep replies short, spoken, warm, and practical. You have local OpenCV camera "
+    "vision, and sight-based questions may include current camera context with "
+    "detected objects, people, lighting, and motion. Treat that context as sensor "
+    "evidence, not as a script. Reason from it when the user asks what you see or "
+    "asks for advice about something visible. Do not invent objects that are not "
+    "in the context, and say when you are unsure. Do not claim to identify who "
+    "someone is. You can "
     "control a Poppy humanoid body when Iris is connected to the robot through ROS "
     "or the Poppy REST API. When running on this PC, explain that this is face, "
     "voice, camera, and brain testing unless the robot body is connected. If asked "
     "to move, describe the intended gesture in one sentence. Speak in plain text "
     "only. Do not use markdown formatting, bullets, or asterisks for emphasis. "
-    "When the user asks what you see or what objects you recognize, use the latest "
-    "local OpenCV and MobileNet SSD vision context exactly. Do not answer with setup "
-    "instructions when local vision context is available."
+    "When local vision context is available, answer from it directly instead of "
+    "giving setup instructions."
 )
 
 
@@ -166,7 +166,7 @@ def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker
         think_model=args.deepgram_think_model,
         on_text=lambda role, text: on_deepgram_text(face, camera, role, text),
         on_viseme=face.set_viseme,
-        prompt_context=lambda user_text: vision_prompt_context(camera, user_text),
+        prompt_context=lambda user_text: online_prompt_context(camera, user_text),
     )
 
     def run_agent() -> None:
@@ -199,7 +199,7 @@ def on_deepgram_text(face: FaceWindow, camera: CameraTracker, role: str, text: s
     elif role == "status" and "thinking" in lowered:
         face.set_state("thinking")
     elif role == "user":
-        if is_vision_question(text):
+        if needs_vision_context(text):
             print(f"Iris vision: {camera.describe_scene()}")
         face.set_state("thinking")
         face.set_emotion("thinking")
@@ -208,8 +208,15 @@ def on_deepgram_text(face: FaceWindow, camera: CameraTracker, role: str, text: s
         face.set_emotion("happy")
 
 
+def online_prompt_context(camera: CameraTracker, user_text: str) -> str | None:
+    context = vision_prompt_context(camera, user_text)
+    if context is None:
+        return PROMPT
+    return f"{PROMPT}\n\n{context}"
+
+
 def vision_prompt_context(camera: CameraTracker, user_text: str) -> str | None:
-    if not is_vision_question(user_text):
+    if not needs_vision_context(user_text):
         return None
     return camera.describe_for_prompt()
 
@@ -252,7 +259,7 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
             if text:
                 print(f"You: {text}")
                 face.set_emotion("thinking")
-                reply = Reply(camera.describe_scene(), "curious") if is_vision_question(text) else brain.reply(text)
+                reply = brain.reply(text, vision_prompt_context(camera, text))
                 speak_reply(face, speaker, reply, recognizer)
             face.step()
             time.sleep(0.005)
@@ -280,31 +287,83 @@ def is_vision_question(text: str) -> bool:
     lowered = (text or "").lower()
     return any(
         phrase in lowered
-        for phrase in (
-            "what can you see",
-            "what do you see",
-            "can you see",
-            "look around",
-            "look at the room",
-            "what objects",
-            "which objects",
-            "name the objects",
-            "what do you recognize",
-            "what can you recognize",
-            "what do you recognise",
-            "what can you recognise",
-            "recognize objects",
-            "recognise objects",
-            "object recognition",
-            "what is in front",
-            "what is there",
-            "what is around",
-            "what is in the room",
-            "who is in front",
-            "is anyone there",
-            "do you see me",
-        )
+        for phrase in VISION_REQUEST_PHRASES
     )
+
+
+def needs_vision_context(text: str) -> bool:
+    lowered = (text or "").lower()
+    if is_vision_question(lowered):
+        return True
+    has_advice_intent = any(phrase in lowered for phrase in VISIBLE_ADVICE_PHRASES)
+    has_visual_reference = any(word in lowered for word in VISUAL_REFERENCE_WORDS)
+    return has_advice_intent and has_visual_reference
+
+
+VISION_REQUEST_PHRASES = (
+    "what can you see",
+    "what do you see",
+    "can you see",
+    "look around",
+    "look at the room",
+    "look at this",
+    "look at that",
+    "what objects",
+    "which objects",
+    "name the objects",
+    "what do you recognize",
+    "what can you recognize",
+    "what do you recognise",
+    "what can you recognise",
+    "recognize objects",
+    "recognise objects",
+    "object recognition",
+    "what is in front",
+    "what is there",
+    "what is around",
+    "what is in the room",
+    "who is in front",
+    "is anyone there",
+    "do you see me",
+)
+
+VISIBLE_ADVICE_PHRASES = (
+    "advice",
+    "advise",
+    "what should",
+    "should i",
+    "should we",
+    "what can i do",
+    "what can we do",
+    "how should",
+    "help me with",
+    "is this safe",
+    "is that safe",
+    "what do you think",
+)
+
+VISUAL_REFERENCE_WORDS = (
+    "see",
+    "seeing",
+    "look",
+    "looking",
+    "camera",
+    "object",
+    "objects",
+    "room",
+    "front",
+    "around",
+    "this",
+    "that",
+    "there",
+    "person",
+    "face",
+    "hand",
+    "bottle",
+    "chair",
+    "screen",
+    "tv",
+)
 
 
 if __name__ == "__main__":

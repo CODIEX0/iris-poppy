@@ -1,0 +1,9 @@
+# Best practical Ollama models for Digital Iris.
+# The first two are Meta Llama options; the remaining four are open-weight
+# models from other vendors that are useful for tutoring, STEM, and chat.
+llama3.2:3b
+llama3.1:8b
+qwen2.5:7b-instruct
+mistral-nemo:latest
+gemma2:9b
+phi3:mini

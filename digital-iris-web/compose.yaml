@@ -1,0 +1,48 @@
+services:
+  digital-iris-web:
+    build: .
+    image: digital-iris-web:local
+    ports:
+      - "8088:8080"
+    env_file:
+      - path: ../.env.local
+        required: false
+      - path: .env.local
+        required: false
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      IRIS_AI_PROVIDER: ${IRIS_AI_PROVIDER:-ollama}
+      IRIS_OLLAMA_URL: ${IRIS_OLLAMA_URL:-http://ollama:11434}
+      IRIS_OLLAMA_MODEL: ${IRIS_OLLAMA_MODEL:-llama3.2:3b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+
+  ollama-model-loader:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - ./models:/models:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "sleep 5;
+      for model in $$(grep -v '^#' /models/ollama-core-models.txt | sed '/^$$/d'); do
+      echo Pulling $$model; ollama pull $$model;
+      done"
+
+volumes:
+  ollama-models:

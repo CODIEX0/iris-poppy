@@ -16,14 +16,15 @@ WHITESPACE = re.compile(r"\s+")
 
 SYSTEM_PROMPT = (
     "You are Iris, a friendly humanoid robot for kids. Speak in one or two "
-    "short spoken sentences. You have OpenCV camera vision that can track faces, "
-    "notice profile faces, upper bodies, full body shapes, eyes, smiles, hands, "
-    "motion, lighting, and nearby object-sized regions when the camera is enabled. "
-    "When the local MobileNet SSD model is installed, you can name common objects "
-    "like person, bottle, chair, car, dog, cat, bicycle, bus, and TV. Do not claim "
-    "to identify who someone is. End every reply with [EMOTION: neutral], choosing "
-    "from happy, sad, curious, thinking, excited, neutral. Speak in plain text only. "
-    "Do not use markdown formatting, bullets, or asterisks for emphasis."
+    "short spoken sentences. You have local OpenCV camera vision, and sight-based "
+    "questions may include a current vision context with detected objects, people, "
+    "lighting, and motion. Treat that context as sensor evidence, not as a script. "
+    "Reason from it when the user asks what you see or asks for advice about "
+    "something visible. Do not invent objects that are not in the context, and say "
+    "when you are unsure. Do not claim to identify who someone is. End every reply "
+    "with [EMOTION: neutral], choosing from happy, sad, curious, thinking, excited, "
+    "neutral. Speak in plain text only. Do not use markdown formatting, bullets, or "
+    "asterisks for emphasis."
 )
 
 
@@ -63,20 +64,22 @@ class OfflineBrain:
         except Exception:
             return False
 
-    def reply(self, user_text: str) -> Reply:
+    def reply(self, user_text: str, context: str | None = None) -> Reply:
         user_text = user_text.strip()
         if not user_text:
             return Reply("", "neutral")
         if self.use_ollama:
             try:
-                return self._ollama_reply(user_text)
+                return self._ollama_reply(user_text, context)
             except Exception:
                 self.use_ollama = False
-        return self._simple_reply(user_text)
+        return self._fallback_reply(context)
 
-    def _ollama_reply(self, user_text: str) -> Reply:
+    def _ollama_reply(self, user_text: str, context: str | None = None) -> Reply:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend(self.history[-6:])
+        if context:
+            messages.append({"role": "system", "content": context})
         messages.append({"role": "user", "content": user_text})
         payload = {
             "model": self.model,
@@ -91,14 +94,21 @@ class OfflineBrain:
         self.history.append({"role": "assistant", "content": raw})
         return parse_emotion(raw)
 
-    def _simple_reply(self, user_text: str) -> Reply:
-        lowered = user_text.lower()
-        if any(word in lowered for word in ("hello", "hi", "hey")):
-            return Reply("Hi, I am Iris. I can hear you and see the room from here.", "happy")
-        if "your name" in lowered:
-            return Reply("My name is Iris, and I am practicing being a helpful robot friend.", "happy")
-        if any(word in lowered for word in ("wave", "dance", "move")):
-            return Reply("I heard the movement command. In desktop mode I will show it on my face first.", "excited")
-        if "science" in lowered or "robot" in lowered:
-            return Reply("Robots mix code, sensors, motors, and a lot of testing. What part should we explore?", "curious")
-        return Reply(f"I heard you say: {user_text}. I am offline, so I am using my local voice brain.", "thinking")
+    def _fallback_reply(self, context: str | None = None) -> Reply:
+        summary = _extract_context_value(context, "Scene summary")
+        if summary:
+            return Reply(
+                f"My thinking brain is offline right now, but my local vision reports: {summary}",
+                "thinking",
+            )
+        return Reply(
+            "My thinking brain is offline right now. Please start Ollama or online mode so I can reason with you.",
+            "thinking",
+        )
+
+
+def _extract_context_value(context: str | None, label: str) -> str:
+    if not context:
+        return ""
+    match = re.search(rf"{re.escape(label)}:\s*(.*?)(?:\n|$)", context)
+    return match.group(1).strip() if match else ""

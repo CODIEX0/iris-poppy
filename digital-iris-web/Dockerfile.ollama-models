@@ -1,0 +1,12 @@
+FROM ollama/ollama:latest
+
+COPY models/ollama-core-models.txt /tmp/ollama-core-models.txt
+COPY models/ollama-extra-models.txt /tmp/ollama-extra-models.txt
+COPY scripts/pull-ollama-models.sh /usr/local/bin/pull-ollama-models.sh
+
+RUN chmod +x /usr/local/bin/pull-ollama-models.sh && \
+    /usr/local/bin/pull-ollama-models.sh /tmp/ollama-core-models.txt
+
+EXPOSE 11434
+ENTRYPOINT ["/bin/ollama"]
+CMD ["serve"]

@@ -92,19 +92,29 @@ class CameraTracker:
         summary = self.describe_scene()
         scene = self._last_scene
         named_objects = [item for item in scene.objects if item.label not in PROMPT_EXCLUDED_OBJECT_LABELS]
+        unnamed_objects = [item for item in scene.objects if item.label in {"object", "near_object"}]
         if named_objects:
-            details = "; ".join(
-                f"{item.label.replace('_', ' ')} at {item.zone}, confidence {item.confidence:.2f}"
-                for item in named_objects[:10]
-            )
+            details = "; ".join(_format_detection_detail(item) for item in named_objects[:10])
         else:
             details = "no named VOC objects detected in the latest frame"
+        if unnamed_objects:
+            generic_details = "; ".join(_format_detection_detail(item) for item in unnamed_objects[:6])
+        else:
+            generic_details = "no large unnamed object regions detected"
         status = "loaded" if self._object_net is not None else "not loaded"
+        light = "bright" if scene.brightness > 0.62 else "dim" if scene.brightness < 0.28 else "moderate"
+        motion = "high" if scene.motion_level > 0.12 else "some" if scene.motion_level > 0.035 else "low"
+        known_classes = ", ".join(label.replace("_", " ") for label in MOBILENET_SSD_LABELS[1:])
         return (
-            "Latest local vision context from Iris's free open-source OpenCV plus MobileNet SSD detector. "
-            f"Object model status: {status}. Scene summary: {summary} "
-            f"Named object detections: {details}. Use these detections when answering what Iris can see; "
-            "say you are not identifying who a person is."
+            "Latest local vision context from Iris's local OpenCV camera pipeline.\n"
+            f"Object model status: {status}. MobileNet SSD can only name these classes when loaded: {known_classes}.\n"
+            f"Scene summary: {summary}\n"
+            f"People and body cues: people={scene.people_count}, faces={scene.face_count}, bodies={scene.body_count}, hands={scene.hand_count}.\n"
+            f"Lighting and motion: light={light}, motion={motion}, brightness={scene.brightness:.2f}, motion_level={scene.motion_level:.3f}.\n"
+            f"Named object detections: {details}.\n"
+            f"Unnamed visual regions: {generic_details}.\n"
+            "Use these detections as evidence when answering what Iris can see or when giving advice about visible things. "
+            "Only name objects listed in named detections, call generic regions unknown objects or shapes, and say you are not identifying who a person is."
         )
 
     def _open(self, camera_index: int) -> None:
@@ -592,6 +602,12 @@ def _format_object_counts(objects: list[VisionDetection], limit: int) -> list[st
             counts[label] = 0
         counts[label] += 1
     return [_format_count(label, counts[label]) for label in ordered_labels[:limit]]
+
+
+def _format_detection_detail(item: VisionDetection) -> str:
+    label = item.label.replace("_", " ")
+    proximity = "near " if item.near and not label.startswith("near ") else ""
+    return f"{proximity}{label} at {item.zone}, confidence {item.confidence:.2f}, area {item.area:.2f}"
 
 
 def _format_count(label: str, count: int) -> str:
