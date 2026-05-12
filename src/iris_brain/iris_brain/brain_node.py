@@ -126,13 +126,15 @@ class BrainNode(Node):
         load_env_files()
         self.declare_parameter("backend", "auto")
         self.declare_parameter("groq_model", "llama-3.1-8b-instant")
-        self.declare_parameter("ollama_url", "http://localhost:11434")
-        self.declare_parameter("ollama_model", "phi3:mini")
+        self.declare_parameter("ollama_url", "http://127.0.0.1:11434")
+        self.declare_parameter("ollama_model", "llama3.2:1b")
         self.declare_parameter("gemini_model", "gemini-2.0-flash")
         self.declare_parameter("max_tokens", 150)
         self.declare_parameter("temperature", 0.7)
         self.declare_parameter("personality_file", "kid_prompt.txt")
         self.declare_parameter("history_turns", 6)
+        self.declare_parameter("moves_dir", "")
+        self.declare_parameter("body_capabilities_file", "")
 
         self.backend = self._init_backend()
         self.system_prompt = load_system_prompt(
@@ -195,9 +197,13 @@ class BrainNode(Node):
     def _handle(self, text: str) -> None:
         if not text.strip():
             return
-        body_command = detect_body_command(text)
+        body_command = detect_body_command(
+            text,
+            str(self.get_parameter("moves_dir").value or "") or None,
+            str(self.get_parameter("body_capabilities_file").value or "") or None,
+        )
         if body_command is not None:
-            self._publish_body_command(text, body_command.name, body_command.speed_scale)
+            self._publish_body_command(text, body_command)
             self._publish(body_command.confirmation, body_command.emotion)
             with self._lock:
                 self._history.append({"role": "user", "content": text})
@@ -208,10 +214,13 @@ class BrainNode(Node):
             return
         self._publish(reply, emotion)
 
-    def _publish_body_command(self, text: str, name: str, speed_scale: float) -> None:
-        payload = {"name": name, "speed_scale": speed_scale, "source": "voice", "text": text}
+    def _publish_body_command(self, text: str, command) -> None:
+        payload = {"name": command.name, "speed_scale": command.speed_scale, "source": "voice", "text": text}
+        if command.targets:
+            payload["targets"] = command.targets
+            payload["duration"] = command.duration
         self.pub_body_command.publish(String(data=json.dumps(payload)))
-        self.get_logger().info(f"body command → {name} speed={speed_scale:.2f}")
+        self.get_logger().info(f"body command → {command.name} speed={command.speed_scale:.2f}")
 
     def _query(self, user_text: str):
         with self._lock:

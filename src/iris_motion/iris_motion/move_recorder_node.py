@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -47,7 +48,7 @@ class MoveRecorderNode(Node):
                     resp.success = False
                     resp.samples_captured = len(self._times)
                     return resp
-                self._move_name = req.name or f"move_{int(time.time())}"
+                self._move_name = _safe_move_name(req.name or f"move_{int(time.time())}")
                 self._sample_rate = req.sample_rate if req.sample_rate > 0 else 10.0
                 self._recording = True
                 self._t0 = time.monotonic()
@@ -96,6 +97,11 @@ class MoveRecorderNode(Node):
         path.write_text(json.dumps(out, indent=2))
         self.get_logger().info(f"saved {path} ({len(self._times)} samples)")
         return len(self._times)
+
+
+def _safe_move_name(name: str) -> str:
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "").strip()).strip("_")
+    return value.lower() or f"move_{int(time.time())}"
 
 
 def main(args=None) -> None:

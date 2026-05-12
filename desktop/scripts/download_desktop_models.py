@@ -9,7 +9,10 @@ import zipfile
 from pathlib import Path
 
 
-VOSK_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+VOSK_SMALL_NAME = "vosk-model-small-en-us-0.15"
+VOSK_SMALL_URL = f"https://alphacephei.com/vosk/models/{VOSK_SMALL_NAME}.zip"
+VOSK_BETTER_NAME = "vosk-model-en-us-0.22-lgraph"
+VOSK_BETTER_URL = f"https://alphacephei.com/vosk/models/{VOSK_BETTER_NAME}.zip"
 PIPER_VERSION = os.getenv("PIPER_VERSION", "2023.11.14-2")
 PIPER_VOICE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx"
 PIPER_VOICE_JSON = PIPER_VOICE + ".json"
@@ -30,11 +33,17 @@ def main() -> int:
 
 
 def download_vosk(model_dir: Path) -> None:
-    target = model_dir / "vosk-model-small-en-us-0.15"
+    download_vosk_model(model_dir, VOSK_SMALL_NAME, VOSK_SMALL_URL)
+    if os.getenv("IRIS_DOWNLOAD_BETTER_VOSK", "1") != "0":
+        download_vosk_model(model_dir, VOSK_BETTER_NAME, VOSK_BETTER_URL)
+
+
+def download_vosk_model(model_dir: Path, name: str, url: str) -> None:
+    target = model_dir / name
     if target.exists():
         return
-    archive = model_dir / "vosk-model-small-en-us-0.15.zip"
-    download(VOSK_URL, archive)
+    archive = model_dir / f"{name}.zip"
+    download(url, archive)
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(model_dir)
 

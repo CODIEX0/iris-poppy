@@ -33,5 +33,11 @@ python desktop/scripts/download_desktop_models.py
 
 echo
 echo "Iris desktop is ready."
-echo "Offline test: source .venv/bin/activate && iris-desktop --mode offline"
+echo "Offline local brain: ollama pull llama3.2:1b"
+echo "Offline AI vision: ollama pull moondream"
+echo "Ollama URL default: http://127.0.0.1:11434"
+echo "Microphone check: python desktop/scripts/check_microphone.py --seconds 5 --gain 2.0"
+echo "List microphones: iris-desktop --list-mics"
+echo "Offline test: source .venv/bin/activate && iris-desktop --mode offline --vision-ai ollama"
 echo "Online test: export DEEPGRAM_API_KEY=your-key && iris-desktop --mode auto"
+echo "Optional free AI vision: install Ollama, run 'ollama pull moondream', then start Iris with --vision-ai ollama --vision-ai-model moondream:latest"

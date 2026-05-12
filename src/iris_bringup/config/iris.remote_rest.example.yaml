@@ -6,13 +6,15 @@ brain_node:
   ros__parameters:
     backend: auto  # Gemini first, Groq second, Ollama third.
     groq_model: llama-3.1-8b-instant
-    ollama_url: http://localhost:11434
-    ollama_model: phi3:mini
+    ollama_url: http://127.0.0.1:11434
+    ollama_model: llama3.2:1b
     gemini_model: gemini-2.0-flash
     max_tokens: 150
     temperature: 0.7
     personality_file: kid_prompt.txt
     history_turns: 6
+    moves_dir: ""
+    body_capabilities_file: ""
 
 speech_node:
   ros__parameters:
@@ -78,6 +80,46 @@ move_player_node:
 move_recorder_node:
   ros__parameters:
     moves_dir: ""
+
+walk_controller_node:
+  ros__parameters:
+    enabled: false
+    publish_rate_hz: 20.0
+    gait_frequency_hz: 0.32
+    command_timeout_sec: 5.0
+    require_imu: true
+    max_tilt_deg: 10.0
+    step_hip_rad: 0.10
+    step_knee_rad: 0.22
+    step_ankle_rad: 0.08
+    hip_roll_rad: 0.04
+    turn_hip_z_rad: 0.05
+    arm_swing_rad: 0.08
+    trajectory_point_sec: 0.18
+    adaptive_gait: true
+    target_smoothing: 0.45
+    tilt_slowdown_deg: 5.0
+    min_stride_scale: 0.30
+    max_stride_scale: 0.8
+    adaptation_rate: 0.05
+
+autonomous_motion_node:
+  ros__parameters:
+    enabled: false
+    capabilities_file: ""
+    rate_hz: 8.0
+    require_imu: false
+    require_imu_for_whole_body: true
+    max_tilt_deg: 10.0
+    tilt_slowdown_deg: 5.0
+    min_motion_scale: 0.30
+    max_motion_scale: 0.8
+    adaptation_rate: 0.05
+    pose_duration_sec: 0.85
+    pose_pause_sec: 0.16
+    command_timeout_sec: 15.0
+    whole_body_uses_walk_controller: true
+    walk_command_interval_sec: 5.0
 
 imu_node:
   ros__parameters:

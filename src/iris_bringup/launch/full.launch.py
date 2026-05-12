@@ -3,6 +3,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -13,6 +14,15 @@ def generate_launch_description():
     use_face = LaunchConfiguration("use_face")
     use_balance = LaunchConfiguration("use_balance")
     use_camera = LaunchConfiguration("use_camera")
+    use_walker = LaunchConfiguration("use_walker")
+    use_autonomous_motion = LaunchConfiguration("use_autonomous_motion")
+    face_width = LaunchConfiguration("face_width")
+    face_height = LaunchConfiguration("face_height")
+    face_fullscreen = LaunchConfiguration("face_fullscreen")
+    face_headless = LaunchConfiguration("face_headless")
+    face_display = LaunchConfiguration("face_display")
+    face_video_driver = LaunchConfiguration("face_video_driver")
+    face_hide_cursor = LaunchConfiguration("face_hide_cursor")
     speech_backend = LaunchConfiguration("speech_backend")
     tts_backend = LaunchConfiguration("tts_backend")
     motion_backend = LaunchConfiguration("motion_backend")
@@ -24,6 +34,15 @@ def generate_launch_description():
         DeclareLaunchArgument("use_face", default_value="true"),
         DeclareLaunchArgument("use_balance", default_value="true"),
         DeclareLaunchArgument("use_camera", default_value="true"),
+        DeclareLaunchArgument("use_walker", default_value="false"),
+        DeclareLaunchArgument("use_autonomous_motion", default_value="true"),
+        DeclareLaunchArgument("face_width", default_value="800"),
+        DeclareLaunchArgument("face_height", default_value="480"),
+        DeclareLaunchArgument("face_fullscreen", default_value="false"),
+        DeclareLaunchArgument("face_headless", default_value="false"),
+        DeclareLaunchArgument("face_display", default_value=""),
+        DeclareLaunchArgument("face_video_driver", default_value=""),
+        DeclareLaunchArgument("face_hide_cursor", default_value="false"),
         DeclareLaunchArgument("speech_backend", default_value="auto"),
         DeclareLaunchArgument("tts_backend", default_value="auto"),
         DeclareLaunchArgument("motion_backend", default_value="auto"),
@@ -48,6 +67,22 @@ def generate_launch_description():
             name="move_recorder_node",
             output="screen",
             parameters=[params],
+        ),
+        Node(
+            package="iris_motion",
+            executable="walk_controller_node",
+            name="walk_controller_node",
+            output="screen",
+            parameters=[params],
+            condition=IfCondition(use_walker),
+        ),
+        Node(
+            package="iris_motion",
+            executable="autonomous_motion_node",
+            name="autonomous_motion_node",
+            output="screen",
+            parameters=[params],
+            condition=IfCondition(use_autonomous_motion),
         ),
         Node(
             package="iris_balance",
@@ -99,7 +134,15 @@ def generate_launch_description():
             executable="face_node",
             name="face_node",
             output="screen",
-            parameters=[params],
+            parameters=[params, {
+                "width": ParameterValue(face_width, value_type=int),
+                "height": ParameterValue(face_height, value_type=int),
+                "fullscreen": ParameterValue(face_fullscreen, value_type=bool),
+                "headless": ParameterValue(face_headless, value_type=bool),
+                "display": face_display,
+                "video_driver": face_video_driver,
+                "hide_cursor": ParameterValue(face_hide_cursor, value_type=bool),
+            }],
             condition=IfCondition(use_face),
         ),
         Node(

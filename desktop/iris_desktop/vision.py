@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import platform
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from iris_desktop.types import EyeTarget, VisionDetection, VisionScene
+from iris_desktop.vision_ai import OllamaVisionAnalyzer
 
 
 MOBILENET_SSD_LABELS = [
@@ -45,11 +47,18 @@ class CameraTracker:
         simulate: bool = False,
         backend: str = "auto",
         detection_interval: float = 0.08,
+        object_detection_interval: float = 0.75,
         object_min_area_ratio: float = 0.025,
         near_object_area_ratio: float = 0.12,
         object_detection: str = "auto",
         object_model_dir: str | Path | None = None,
         object_confidence: float = 0.35,
+        hand_detection: str = "off",
+        vision_ai: str = "auto",
+        vision_ai_model: str = "moondream:latest",
+        vision_ai_url: str = "http://127.0.0.1:11434",
+        vision_ai_timeout: float = 18.0,
+        vision_ai_interval: float = 3.5,
     ) -> None:
         self.simulate = simulate
         self.backend = "none"
@@ -57,11 +66,14 @@ class CameraTracker:
         self.width = width
         self.height = height
         self.detection_interval = detection_interval
+        self.object_detection_interval = max(0.0, float(object_detection_interval))
         self.object_min_area_ratio = object_min_area_ratio
         self.near_object_area_ratio = near_object_area_ratio
         self.object_detection = (object_detection or "auto").lower()
         self.object_model_dir = Path(object_model_dir or Path.home() / ".iris" / "models" / "object_detection").expanduser()
         self.object_confidence = object_confidence
+        self.hand_detection = (hand_detection or "off").lower()
+        self._vision_ai = OllamaVisionAnalyzer(vision_ai, vision_ai_url, vision_ai_model, vision_ai_timeout, vision_ai_interval)
         self._cv2 = None
         self._capture = None
         self._pending_frame = None
@@ -73,24 +85,59 @@ class CameraTracker:
         self._motion_model = None
         self._last_target = EyeTarget()
         self._last_scene = VisionScene()
+        self._last_frame: Any = None
         self._last_detection_at = 0.0
+        self._last_object_detection_at = 0.0
+        self._last_named_objects: list[VisionDetection] = []
+        self._state_lock = threading.RLock()
+        self._background_stop = threading.Event()
+        self._background_thread: Optional[threading.Thread] = None
         if not simulate:
             self._open(camera_index)
         if self.simulate:
             print("Camera tracking backend: none")
+        print(self._vision_ai.startup_status())
 
     @property
     def scene(self) -> VisionScene:
-        return self._last_scene
+        with self._state_lock:
+            return self._last_scene
+
+    @property
+    def target(self) -> EyeTarget:
+        with self._state_lock:
+            return self._last_target
+
+    def start_background(self, rate_hz: float = 5.0) -> bool:
+        if self.simulate or rate_hz <= 0:
+            return False
+        if self._background_thread is not None and self._background_thread.is_alive():
+            return True
+        self._background_stop.clear()
+        self._background_thread = threading.Thread(target=self._background_loop, args=(float(rate_hz),), daemon=True)
+        self._background_thread.start()
+        print(f"Camera tracking background loop: {rate_hz:.1f} Hz")
+        return True
+
+    def _background_loop(self, rate_hz: float) -> None:
+        period = 1.0 / max(0.5, rate_hz)
+        while not self._background_stop.is_set():
+            started_at = time.monotonic()
+            try:
+                self._poll_once()
+            except Exception as exc:
+                self._set_scene(VisionScene(summary=f"camera analysis error: {exc.__class__.__name__}"))
+            elapsed = time.monotonic() - started_at
+            self._background_stop.wait(max(0.01, period - elapsed))
 
     def describe_scene(self) -> str:
-        if not self.simulate and self._last_scene.summary in {"camera idle", "camera frame unavailable"}:
+        if not self.simulate and self._background_thread is None and self.scene.summary in {"camera idle", "camera frame unavailable"}:
             self.poll()
-        return self._last_scene.summary
+        return self.scene.summary
 
-    def describe_for_prompt(self) -> str:
+    def describe_for_prompt(self, user_text: str = "", wait_for_ai: bool = True) -> str:
         summary = self.describe_scene()
-        scene = self._last_scene
+        scene = self.scene
         named_objects = [item for item in scene.objects if item.label not in PROMPT_EXCLUDED_OBJECT_LABELS]
         unnamed_objects = [item for item in scene.objects if item.label in {"object", "near_object"}]
         if named_objects:
@@ -105,7 +152,7 @@ class CameraTracker:
         light = "bright" if scene.brightness > 0.62 else "dim" if scene.brightness < 0.28 else "moderate"
         motion = "high" if scene.motion_level > 0.12 else "some" if scene.motion_level > 0.035 else "low"
         known_classes = ", ".join(label.replace("_", " ") for label in MOBILENET_SSD_LABELS[1:])
-        return (
+        local_context = (
             "Latest local vision context from Iris's local OpenCV camera pipeline.\n"
             f"Object model status: {status}. MobileNet SSD can only name these classes when loaded: {known_classes}.\n"
             f"Scene summary: {summary}\n"
@@ -115,6 +162,36 @@ class CameraTracker:
             f"Unnamed visual regions: {generic_details}.\n"
             "Use these detections as evidence when answering what Iris can see or when giving advice about visible things. "
             "Only name objects listed in named detections, call generic regions unknown objects or shapes, and say you are not identifying who a person is."
+        )
+        ai_context = self._ai_vision_context(user_text, local_context, wait_for_ai)
+        if not ai_context:
+            return local_context
+        return f"{local_context}\n\n{ai_context}"
+
+    def describe_for_online_prompt(self, user_text: str = "") -> str:
+        summary = self.describe_scene()
+        scene = self.scene
+        named_objects = [item for item in scene.objects if item.label not in PROMPT_EXCLUDED_OBJECT_LABELS]
+        object_text = ", ".join(_format_detection_detail(item) for item in named_objects[:4]) or "no named objects"
+        generic_text = f"{scene.nearby_object_count} nearby unknown regions" if scene.nearby_object_count else "no clear nearby unknown regions"
+        light = "bright" if scene.brightness > 0.62 else "dim" if scene.brightness < 0.28 else "moderate"
+        motion = "high" if scene.motion_level > 0.12 else "some" if scene.motion_level > 0.035 else "low"
+        self._vision_ai.describe_in_background(self._latest_frame_jpeg(), user_text, summary)
+        ai_result = self._vision_ai.cached_result()
+        if self._vision_ai.cached_result_is_recent():
+            ai_text = ai_result.text
+        elif self._vision_ai.enabled:
+            ai_text = "refreshing; do not guess exact object identities beyond the current detections"
+        else:
+            ai_text = "disabled"
+        return (
+            "LIVE CAMERA SNAPSHOT. "
+            f"Summary: {summary}. "
+            f"People: faces={scene.face_count}, bodies={scene.body_count}, people={scene.people_count}, hands={scene.hand_count}. "
+            f"Light={light}, motion={motion}. "
+            f"Named objects: {object_text}. Unknown regions: {generic_text}. "
+            f"AI vision: {ai_text}. "
+            "Answer the user's vision question only from this snapshot. If the object is not visible or uncertain, say you are unsure."
         )
 
     def _open(self, camera_index: int) -> None:
@@ -187,9 +264,13 @@ class CameraTracker:
             return None
 
     def _create_hands(self):
+        if self.hand_detection == "off":
+            return None
         try:
             import mediapipe as mp
         except Exception:
+            if self.hand_detection == "on":
+                print("Hand tracking unavailable: mediapipe is not installed")
             return None
         return mp.solutions.hands.Hands(
             static_image_mode=False,
@@ -252,29 +333,99 @@ class CameraTracker:
         return True
 
     def poll(self) -> EyeTarget:
+        if self._background_thread is not None:
+            return self.target
+        return self._poll_once()
+
+    def _poll_once(self) -> EyeTarget:
         if self.simulate or self._cv2 is None:
-            self._last_scene = VisionScene(summary="camera unavailable")
+            self._set_scene(VisionScene(summary="camera unavailable"))
             return EyeTarget()
         now = time.monotonic()
         if now - self._last_detection_at < self.detection_interval:
-            return self._last_target
+            return self.target
         self._last_detection_at = now
         frame = self._read_frame()
         if frame is None:
-            self._last_target = self._settle_to_center()
-            self._last_scene = VisionScene(summary="camera frame unavailable")
-            return self._last_target
+            target = self._settle_to_center()
+            self._set_state(target, VisionScene(summary="camera frame unavailable"))
+            return target
+        self._set_latest_frame(frame)
         height, width = frame.shape[:2]
         gray = self._frame_to_gray(frame)
         face_rects = self._detect_cascade_rects("face", gray, min_size=(60, 60))
-        self._last_scene = self._analyze_scene(frame, gray, face_rects)
+        scene = self._analyze_scene(frame, gray, face_rects)
         if not face_rects:
-            self._last_target = self._settle_to_center()
-            return self._last_target
+            target = self._settle_to_center()
+            self._set_state(target, scene)
+            return target
         left, top, box_width, box_height = max(face_rects, key=lambda item: item[2] * item[3])
         target = EyeTarget((left + box_width * 0.5) / width, (top + box_height * 0.45) / height)
-        self._last_target = self._smooth(target)
-        return self._last_target
+        target = self._smooth(target)
+        self._set_state(target, scene)
+        return target
+
+    def _set_state(self, target: EyeTarget, scene: VisionScene) -> None:
+        with self._state_lock:
+            self._last_target = target
+            self._last_scene = scene
+
+    def _set_scene(self, scene: VisionScene) -> None:
+        with self._state_lock:
+            self._last_scene = scene
+
+    def _set_latest_frame(self, frame: Any) -> None:
+        try:
+            copied = frame.copy()
+        except Exception:
+            copied = frame
+        with self._state_lock:
+            self._last_frame = copied
+
+    def _latest_frame_jpeg(self, max_width: int = 768, quality: int = 82) -> Optional[bytes]:
+        if self._cv2 is None:
+            return None
+        with self._state_lock:
+            if self._last_frame is None:
+                return None
+            try:
+                frame = self._last_frame.copy()
+            except Exception:
+                frame = self._last_frame
+        bgr = self._frame_to_bgr(frame)
+        height, width = bgr.shape[:2]
+        if width > max_width:
+            scale = max_width / float(width)
+            bgr = self._cv2.resize(bgr, (max_width, max(1, int(height * scale))))
+        encode_params = [int(self._cv2.IMWRITE_JPEG_QUALITY), int(max(40, min(95, quality)))]
+        ok, encoded = self._cv2.imencode(".jpg", bgr, encode_params)
+        if not ok:
+            return None
+        return bytes(encoded)
+
+    def _ai_vision_context(self, user_text: str, local_context: str, wait_for_ai: bool = True) -> str:
+        image_jpeg = self._latest_frame_jpeg()
+        if wait_for_ai:
+            result = self._vision_ai.describe(image_jpeg, user_text, local_context)
+        else:
+            result = self._vision_ai.cached_result()
+            self._vision_ai.describe_in_background(image_jpeg, user_text, local_context)
+        if result.text:
+            return (
+                f"Open-vocabulary AI vision context from local Ollama model {result.model}:\n"
+                f"{result.text}\n"
+                "Prefer this AI vision context over fixed MobileNet labels when they conflict, while still saying when uncertain."
+            )
+        if not wait_for_ai and self._vision_ai.enabled:
+            return (
+                "Open-vocabulary AI vision is refreshing from the latest camera frame. "
+                "Do not guess exact objects beyond the OpenCV detections until the AI vision context is available."
+            )
+        if result.status in {"disabled", "no current camera frame"}:
+            return ""
+        if self._vision_ai.mode == "auto":
+            return ""
+        return f"Open-vocabulary AI vision model status: {result.status}."
 
     def _analyze_scene(self, frame: Any, gray: Any, face_rects: list[tuple[int, int, int, int]]) -> VisionScene:
         height, width = gray.shape[:2]
@@ -358,6 +509,9 @@ class CameraTracker:
     def _detect_named_objects(self, frame: Any, frame_width: int, frame_height: int) -> list[VisionDetection]:
         if self._object_net is None:
             return []
+        now = time.monotonic()
+        if self._last_object_detection_at and now - self._last_object_detection_at < self.object_detection_interval:
+            return list(self._last_named_objects)
         bgr = self._frame_to_bgr(frame)
         blob = self._cv2.dnn.blobFromImage(bgr, 0.007843, (300, 300), 127.5)
         self._object_net.setInput(blob)
@@ -377,7 +531,9 @@ class CameraTracker:
             box_width = max(1, right - left)
             box_height = max(1, bottom - top)
             objects.append(self._detection_from_rect(MOBILENET_SSD_LABELS[class_id], (left, top, box_width, box_height), frame_width, frame_height, confidence))
-        return self._dedupe_named_objects(objects)
+        self._last_object_detection_at = now
+        self._last_named_objects = self._dedupe_named_objects(objects)
+        return list(self._last_named_objects)
 
     def _dedupe_named_objects(self, objects: list[VisionDetection]) -> list[VisionDetection]:
         kept: list[VisionDetection] = []
@@ -574,15 +730,19 @@ class CameraTracker:
 
     def _smooth(self, target: EyeTarget) -> EyeTarget:
         alpha = 0.35
+        last_target = self.target
         return EyeTarget(
-            self._last_target.x + (target.x - self._last_target.x) * alpha,
-            self._last_target.y + (target.y - self._last_target.y) * alpha,
+            last_target.x + (target.x - last_target.x) * alpha,
+            last_target.y + (target.y - last_target.y) * alpha,
         )
 
     def _settle_to_center(self) -> EyeTarget:
         return self._smooth(EyeTarget())
 
     def close(self) -> None:
+        if self._background_thread is not None:
+            self._background_stop.set()
+            self._background_thread.join(timeout=1.0)
         if self._capture is not None:
             self._capture.release()
         if self._picamera2 is not None:

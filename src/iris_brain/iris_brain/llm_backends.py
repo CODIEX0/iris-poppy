@@ -61,8 +61,8 @@ class GroqBackend:
 
 
 class OllamaBackend:
-    def __init__(self, url: str = "http://localhost:11434",
-                 model: str = "phi3:mini", max_tokens: int = 150,
+    def __init__(self, url: str = "http://127.0.0.1:11434",
+                 model: str = "llama3.2:1b", max_tokens: int = 150,
                  temperature: float = 0.7, timeout: float = 60.0) -> None:
         self.url = url.rstrip("/")
         self.model = model
@@ -172,8 +172,8 @@ def _build_single_backend(kind: str, **kwargs):
         )
     if kind == "ollama":
         return OllamaBackend(
-            url=kwargs.get("ollama_url", "http://localhost:11434"),
-            model=kwargs.get("ollama_model", "phi3:mini"),
+            url=kwargs.get("ollama_url", "http://127.0.0.1:11434"),
+            model=kwargs.get("ollama_model", "llama3.2:1b"),
             max_tokens=kwargs.get("max_tokens", 150),
             temperature=kwargs.get("temperature", 0.7),
         )

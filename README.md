@@ -59,6 +59,39 @@ microphone, camera, object recognition, and Deepgram interaction on Raspberry
 Pi Desktop OS. Use the ROS 2 runtime when you are ready to control the Poppy
 body, gestures, balance, and robot hardware topics.
 
+On Windows or Raspberry Pi Desktop OS, the desktop runtime can also drive simple
+Poppy gestures directly through the robot's pypot REST API while keeping the
+desktop face, camera, object recognition, Deepgram voice, and local/online brain
+features running:
+
+```powershell
+.\.venv\Scripts\iris-desktop.exe --mode auto --camera-backend opencv --object-detection on `
+    --body-backend rest --poppy-rest-url http://poppy.local
+```
+
+To show the face on the robot's own screen, run Iris on the computer that owns
+that screen, or point SDL at that display. For a 7" 800x480 robot touchscreen,
+start the face in fullscreen kiosk mode:
+
+```powershell
+.\.venv\Scripts\iris-desktop.exe --mode auto --camera-backend opencv --object-detection on `
+    --body-backend rest --poppy-rest-url http://poppy.local `
+    --fullscreen --width 800 --height 480 --hide-cursor
+```
+
+On Linux/Raspberry Pi Desktop OS, add `--face-display :0` when Iris is started
+from SSH and the robot screen is display `:0`. The Poppy REST API controls
+motors only, so the face process must run on the robot display host or target
+that display explicitly.
+
+If the school gives you `http://poppy.local` without a port, Iris will also try
+the standard pypot REST port and connect to `http://poppy.local:8080`. Start
+with supported, safe gestures such as `Iris, wave`, `Iris, nod your head`,
+`Iris, give a thumbs up`, `Iris, salute`, `Iris, dance`,
+`Iris, lift both hands`, `Iris, lift your right arm`, `Iris, lift your left arm`,
+`Iris, lift your left foot`, `Iris, lift your right foot`,
+`Iris, stand balanced`, `Iris, walk forward`, and `Iris, relax your body`.
+
 ### Option 1: PC controls Poppy through REST
 
 Use this setup when you do not have much access to the robot's onboard
@@ -144,6 +177,22 @@ ros2 launch iris_bringup remote_rest.launch.py \
     poppy_rest_url:=http://poppy.local:8080 \
     speech_backend:=auto \
     tts_backend:=auto
+```
+
+If this launch is running on the robot display host, make the ROS face node fill
+the robot screen:
+
+```bash
+ros2 launch iris_bringup remote_rest.launch.py \
+    params_file:=$HOME/iris_ws/iris.remote.yaml \
+    poppy_rest_url:=http://poppy.local:8080 \
+    speech_backend:=auto \
+    tts_backend:=auto \
+    face_fullscreen:=true \
+    face_width:=800 \
+    face_height:=480 \
+    face_display:=:0 \
+    face_hide_cursor:=true
 ```
 
 Keep the robot supported and ask the school to stay near the robot for the
@@ -313,8 +362,53 @@ then try simple body commands:
 Iris, wave.
 Iris, nod your head.
 Iris, give me a thumbs up.
+Iris, salute.
+Iris, dance.
+Iris, lift both hands.
+Iris, lift your right arm.
+Iris, lift your left arm.
+Iris, lift your left foot.
+Iris, lift your right foot.
+Iris, stand balanced.
+Iris, walk forward.
+Iris, turn left.
+Iris, move autonomously.
+Iris, move your whole body automatically.
+Iris, stop walking.
+Iris, stop autonomous motion.
 Iris, relax your body.
 ```
+
+For continuous walking, launch the ROS walker only after the robot is held or
+on a support rig, the IMU is publishing, and `/safety/estop` has been verified:
+
+```bash
+ros2 launch iris_bringup full.launch.py \
+    params_file:=$HOME/iris_ws/iris.pi.yaml \
+    simulate:=false \
+    motion_backend:=rest \
+    poppy_rest_url:=http://poppy.local:8080 \
+    use_balance:=true \
+    use_walker:=true
+```
+
+The walker listens on `/motion/walk_command` and `/body/command`, publishes
+small smoothed cyclic targets to `/joint_commands`, and stops when the IMU/e-stop
+gate is unsafe. Its adaptive gait starts with a reduced stride, slows down when
+tilt rises, and slowly increases stride again when the robot remains stable.
+
+Procedural autonomous motion is handled by `autonomous_motion_node`. It does not
+need a trained Poppy motion model. Upper-body autonomy can run through
+data-driven joint poses, while whole-body autonomy can hand off to the walker
+and stays gated by the IMU/e-stop safety topics. Tune movement gradually with the
+`walk_controller_node` and `autonomous_motion_node` parameters in the config
+YAMLs, using a support rig until balance and step timing are reliable.
+
+For the first real-robot software test, use this order: verify `/safety/estop`,
+run `Iris, move autonomously` for upper-body motion, run `Iris, stand balanced`,
+then enable `use_walker:=true` before trying `Iris, move your whole body
+automatically`. Whole-body autonomy publishes upper-body poses and sends walking
+commands to the walker, so the walker must be launched for leg movement.
 
 Useful ROS checks while the robot is running:
 
@@ -337,8 +431,10 @@ require Ubuntu, ROS 2, or colcon.
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\desktop\scripts\setup_windows.ps1
 
-# Offline: Vosk STT + Piper/pyttsx3 TTS + local fallback brain.
-.\.venv\Scripts\iris-desktop.exe --mode offline
+# Offline: Vosk STT + Piper/pyttsx3 TTS + Ollama Llama brain + AI vision.
+ollama pull llama3.2:1b
+ollama pull moondream
+.\.venv\Scripts\iris-desktop.exe --mode offline --vision-ai ollama
 
 # Online when internet is available: Deepgram Voice Agent API.
 $env:DEEPGRAM_API_KEY="your-deepgram-key"
@@ -351,8 +447,10 @@ $env:DEEPGRAM_API_KEY="your-deepgram-key"
 bash desktop/scripts/setup_raspberry_pi_os.sh
 source .venv/bin/activate
 
-# Offline: Vosk STT + Piper/pyttsx3 TTS + local fallback brain.
-iris-desktop --mode offline
+# Offline: Vosk STT + Piper/pyttsx3 TTS + Ollama Llama brain + AI vision.
+ollama pull llama3.2:1b
+ollama pull moondream
+iris-desktop --mode offline --vision-ai ollama
 
 # Online when internet is available: Deepgram Voice Agent API.
 export DEEPGRAM_API_KEY=your-deepgram-key
@@ -362,17 +460,75 @@ iris-desktop --mode auto
 `--mode auto` uses Deepgram Agent only when `DEEPGRAM_API_KEY` is set and
 `agent.deepgram.com` is reachable. Otherwise Iris falls back to local,
 open-source resources: Vosk for STT, Piper or pyttsx3 for TTS, OpenCV for
-face tracking, Pygame for the face, and Ollama if it is running locally.
+face tracking, Pygame for the face, Moondream for AI vision, and Llama 3.2
+through Ollama for local logical reasoning if the models are installed. The
+default local brain is `llama3.2:1b` because it runs on smaller machines; use
+`--ollama-model llama3.2:3b` on hardware with enough RAM.
 The downloaded desktop models live under `~/.iris/models` by default.
+
+Offline speech recognition works best with the larger local Vosk model
+`vosk-model-en-us-0.22-lgraph`, which the desktop model downloader installs by
+default. If Iris hears nonsense, first check that Windows is giving her the right
+microphone and enough signal:
+
+```powershell
+.\.venv\Scripts\iris-desktop.exe --list-mics
+.\.venv\Scripts\python.exe desktop\scripts\check_microphone.py --seconds 5 --gain 2.0
+```
+
+Then run Iris with the chosen microphone index, live partial transcripts, and
+level reports while tuning gain:
+
+```powershell
+.\.venv\Scripts\iris-desktop.exe --mode offline --vision-ai ollama --offline-llm ollama `
+    --mic-device 1 --stt-gain 2.0 --stt-show-partials --stt-levels 2
+```
+
+Good speech levels are usually around -30 dBFS to -12 dBFS RMS without clipping.
+If the peak stays near zero, choose a different `--mic-device` or move closer to
+the microphone. If it clips, lower `--stt-gain` or the Windows input volume.
+
+The desktop face opens fullscreen by default so Iris fills the robot or PC
+display. Use `--no-fullscreen` when you want a normal window.
+
+The desktop Ollama URL defaults to `http://127.0.0.1:11434` so Windows uses the
+same local server as the Ollama CLI. Override it with `IRIS_OLLAMA_URL`,
+`IRIS_VISION_AI_URL`, or `--ollama-url` if your Ollama server runs elsewhere.
 
 Object recognition is local and free/open source on every supported runtime.
 The setup scripts download the MIT-licensed MobileNet SSD Caffe detector from
-https://github.com/chuanqi305/MobileNet-SSD and load it with OpenCV DNN. Iris can
-name the VOC object classes that model knows, including person, bottle, chair,
-car, bicycle, bus, cat, dog, sofa, train, and TV monitor. The object model files
-are stored under `~/.iris/models/object_detection` for the desktop app and under
+https://github.com/chuanqi305/MobileNet-SSD and load it with OpenCV DNN. That
+fast detector is useful for common objects and face tracking, but it only knows
+VOC classes such as person, bottle, chair, car, bicycle, bus, cat, dog, sofa,
+train, and TV monitor.
+
+For open-vocabulary visual understanding, Iris can also use a free local Ollama
+vision-language model. Install Ollama, then pull the lightweight Moondream model:
+
+```powershell
+winget install Ollama.Ollama
+ollama pull moondream
+```
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull moondream
+```
+
+Run desktop Iris with AI vision enabled:
+
+```powershell
+.\.venv\Scripts\iris-desktop.exe --mode auto --vision-ai ollama --vision-ai-model moondream:latest
+```
+
+The AI vision layer receives the latest camera frame for questions like “what is
+this?”, “what kind of plant is that?”, “explain what you see”, or “is this safe?”
+and can describe unfamiliar objects, correct weak MobileNet labels, explain what
+something might be, and give practical advice from what is visible. It stays
+local after the Ollama model is pulled. The object model files are stored under
+`~/.iris/models/object_detection` for the desktop app and under
 `~/iris_models/object_detection` for ROS/Pi launches. A local
-`OPEN_SOURCE_MODELS.txt` notice is written beside the model files.
+`OPEN_SOURCE_MODELS.txt` notice is written beside the OpenCV detector files.
 
 To install or refresh the object model for each system:
 
@@ -433,13 +589,18 @@ Useful desktop flags:
 
 ```bash
 iris-desktop --mode offline --stt-backend keyboard
+iris-desktop --list-mics
+python desktop/scripts/check_microphone.py --seconds 5 --gain 2.0
 iris-desktop --mode offline --tts-backend pyttsx3
-iris-desktop --mode offline --offline-llm ollama --ollama-model phi3:mini
+iris-desktop --mode offline --offline-llm ollama --ollama-model llama3.2:1b --vision-ai ollama
+iris-desktop --mode offline --stt-gain 2.0 --stt-show-partials --stt-levels 2
 iris-desktop --mode auto --fullscreen
+iris-desktop --mode auto --no-fullscreen
 iris-desktop --mode auto --camera-backend opencv     # Windows/USB webcam
 iris-desktop --mode auto --camera-backend picamera2  # Raspberry Pi Camera Module
 iris-desktop --mode auto --object-detection on       # Require MobileNet SSD object names
 iris-desktop --mode auto --object-confidence 0.35    # More sensitive object naming
+iris-desktop --mode auto --vision-ai ollama --vision-ai-model moondream:latest
 iris-desktop --mode auto --deepgram-think-provider open_ai --deepgram-think-model gpt-4o-mini
 ```
 
@@ -452,8 +613,12 @@ keeps an OpenCV scene summary for faces, profile faces, upper/full body shapes,
 eyes, smiles, hands, motion, lighting, and nearby object-sized contours. When
 the MobileNet SSD model is installed, Iris can also name common objects such as
 person, bottle, chair, car, dog, cat, bicycle, bus, potted plant, sofa, train,
-and TV. The setup scripts download that model into `~/.iris/models/object_detection`
-for desktop mode and `~/iris_models/object_detection` for ROS mode.
+and TV. When Ollama is running with a vision model such as `moondream:latest`, Iris
+adds an AI visual description to vision questions so she can reason about many
+objects outside the MobileNet label list and give advice or explanations based
+on the current frame. The setup scripts download the OpenCV detector into
+`~/.iris/models/object_detection` for desktop mode and
+`~/iris_models/object_detection` for ROS mode.
 
 ## Hardware targets
 
@@ -581,13 +746,52 @@ Try phrases like:
 Iris, wave.
 Poppy, nod your head.
 Give me a thumbs up.
+Salute.
+Dance.
+Lift both hands.
+Lift your right arm.
+Lift your left arm.
+Lift your left foot.
+Lift your right foot.
+Stand balanced.
+Walk forward.
+Turn right.
+Step left.
+Stop walking.
+Move autonomously.
+Move your whole body automatically.
+Stop autonomous motion.
+Play recorded move salute.
+Move your head left.
+Bend your left knee.
+Set head_z to 20 degrees.
 Relax your body.
 Stop moving.
 ```
 
-Available built-in gestures are `wave`, `nod`, `thumbs_up`, and `idle`. Add new
-body skills by dropping a matching JSON move into `src/iris_motion/moves` and
-adding a phrase in `iris_brain.body_commands`.
+Iris discovers recorded moves from the configured moves directory, so new JSON
+files can be played by name through desktop REST, ROS on the Raspberry Pi, or
+ROS controlling a remote REST Poppy. Available built-in moves are `wave`, `nod`, `thumbs_up`, `salute`, `dance`,
+`lift_both_arms`, `lift_left_arm`, `lift_right_arm`, `lift_left_foot`,
+`lift_right_foot`, `walk_forward`, `walk_backward`, `turn_left`, `turn_right`,
+`step_left`, `step_right`, `stand_balanced`, `stop_walk`, and `idle`. ROS-only
+controller commands include `autonomous_motion`, `autonomous_whole_body`, and
+`stop_autonomous_motion`.
+
+For movements that are not recorded yet, Iris can also interpret data-driven
+body-part and joint commands from `src/iris_motion/config/body_capabilities.json`.
+Edit that JSON to add aliases, safe limits, and direction targets instead of
+hard-coding every phrase in Python. Direct joint commands use radians unless the
+phrase says degrees, for example `set r_shoulder_y to -35 degrees`.
+
+Record new moves on ROS with the recorder service, then play them by voice or
+through `/motion/play_gesture`:
+
+```bash
+ros2 service call /motion/record iris_msgs/srv/RecordGesture "{name: my_move, start: true, sample_rate: 10.0}"
+# move the robot or run a controller while recording
+ros2 service call /motion/record iris_msgs/srv/RecordGesture "{name: my_move, start: false, sample_rate: 10.0}"
+```
 
 For REST-backed Poppy hardware, Iris uses the documented pypot endpoints:
 `GET /motors/list.json`, `GET /motors/registers/<register>/list.json`,
@@ -607,6 +811,9 @@ For REST-backed Poppy hardware, Iris uses the documented pypot endpoints:
     model is installed, nearby object-sized contours, brightness, motion level,
     edge density, and a short summary.
 - `/motion/play_gesture` and `/motion/play` play recorded Poppy motions.
+- `/motion/pose_command` executes data-driven direct joint/body-part targets.
+- `/motion/walk_command` starts and stops the ROS walking controller.
+- `/motion/autonomy_command` starts and stops procedural autonomous motion.
 - `/joint_commands`, `/joint_states`, `/joint_trim`, and `/safety/estop`
     connect motion and balance.
 
@@ -615,6 +822,10 @@ For REST-backed Poppy hardware, Iris uses the documented pypot endpoints:
 - `download_models.sh` installs a small Vosk English model, the Piper
     `en_US-amy-medium` voice, and a Piper executable when one is available
     for the Pi architecture.
+- For desktop local AI, install Ollama and run `ollama pull llama3.2:1b` for
+    offline reasoning plus `ollama pull moondream` for open-vocabulary AI
+    vision. Larger vision models such as LLaVA can be used with
+    `--vision-ai-model`, but they need more RAM.
 - `check_pi.sh` verifies ROS 2, colcon, I2C, user groups, camera, audio,
     Dynamixel serial adapters, models, and key Python imports before you
     trust the robot on hardware.

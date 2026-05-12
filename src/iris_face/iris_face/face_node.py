@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -26,6 +27,9 @@ class FaceNode(Node):
         self.declare_parameter("height", 480)
         self.declare_parameter("fullscreen", False)
         self.declare_parameter("headless", False)
+        self.declare_parameter("display", "")
+        self.declare_parameter("video_driver", "")
+        self.declare_parameter("hide_cursor", False)
         self.declare_parameter("rate_hz", 30.0)
 
         self.width = int(self.get_parameter("width").value)
@@ -56,6 +60,12 @@ class FaceNode(Node):
     def _init_pygame(self) -> None:
         if bool(self.get_parameter("headless").value):
             return
+        display = str(self.get_parameter("display").value or "")
+        video_driver = str(self.get_parameter("video_driver").value or "")
+        if display:
+            os.environ["DISPLAY"] = display
+        if video_driver:
+            os.environ["SDL_VIDEODRIVER"] = video_driver
         try:
             import pygame
         except Exception:
@@ -66,6 +76,7 @@ class FaceNode(Node):
         flags = pygame.FULLSCREEN if bool(self.get_parameter("fullscreen").value) else 0
         self._screen = pygame.display.set_mode((self.width, self.height), flags)
         pygame.display.set_caption("Iris")
+        pygame.mouse.set_visible(not bool(self.get_parameter("hide_cursor").value))
         self._clock = pygame.time.Clock()
 
     def _on_emotion(self, msg: Emotion) -> None:

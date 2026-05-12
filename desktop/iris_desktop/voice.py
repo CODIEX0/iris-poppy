@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import shutil
+import sys
 import subprocess
 import tempfile
 import threading
 import time
 import wave
+from array import array
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
@@ -52,6 +55,8 @@ class OfflineRecognizer:
         block_size: int = 4000,
         device: str = "",
         publish_partials: bool = False,
+        gain: float = 1.0,
+        level_report_interval: float = 0.0,
         on_status: Optional[StatusCallback] = None,
     ) -> None:
         self.model_path = model_path.expanduser()
@@ -60,6 +65,8 @@ class OfflineRecognizer:
         self.block_size = block_size
         self.device = device or None
         self.publish_partials = publish_partials
+        self.gain = max(0.05, min(12.0, float(gain or 1.0)))
+        self.level_report_interval = max(0.0, float(level_report_interval or 0.0))
         self.on_status = on_status
         self.backend = "keyboard"
         self._audio_queue: "queue.Queue[bytes]" = queue.Queue()
@@ -69,6 +76,7 @@ class OfflineRecognizer:
         self._keyboard_thread: Optional[threading.Thread] = None
         self._muted_until = 0.0
         self._last_partial = ""
+        self._last_level_report_at = 0.0
 
     def start(self) -> str:
         if self.requested_backend == "keyboard":
@@ -79,6 +87,7 @@ class OfflineRecognizer:
                 import sounddevice
                 import vosk
 
+                device = _normalize_input_device(self.device)
                 model = vosk.Model(str(self.model_path))
                 self._recognizer = vosk.KaldiRecognizer(model, self.sample_rate)
                 for method_name in ("SetWords", "SetPartialWords"):
@@ -89,12 +98,16 @@ class OfflineRecognizer:
                 def callback(indata, frames, timestamp, status) -> None:
                     if time.monotonic() < self._muted_until:
                         return
-                    self._audio_queue.put(bytes(indata))
+                    if status:
+                        print(f"STT input status: {status}")
+                    data = _apply_int16_gain(bytes(indata), self.gain)
+                    self._maybe_report_level(data)
+                    self._audio_queue.put(data)
 
                 self._stream = sounddevice.RawInputStream(
                     samplerate=self.sample_rate,
                     blocksize=self.block_size,
-                    device=self.device,
+                    device=device,
                     dtype="int16",
                     channels=1,
                     latency="low",
@@ -102,6 +115,10 @@ class OfflineRecognizer:
                 )
                 self._stream.start()
                 self.backend = "vosk"
+                print(f"Vosk model: {self.model_path}")
+                print(_selected_input_device_label(sounddevice, device))
+                if self.gain != 1.0:
+                    print(f"STT microphone gain: {self.gain:.2f}x")
                 self._status("listening")
                 return self.backend
             except Exception as exc:
@@ -145,6 +162,8 @@ class OfflineRecognizer:
                 partial = _clean_recognized_text(json.loads(self._recognizer.PartialResult()).get("partial", ""))
                 if partial and partial != self._last_partial:
                     self._last_partial = partial
+                    if self.publish_partials:
+                        print(f"Partial: {partial}")
                     self._status("hearing")
         try:
             text = self._text_queue.get_nowait()
@@ -167,6 +186,22 @@ class OfflineRecognizer:
                 self._audio_queue.get_nowait()
             except queue.Empty:
                 return
+
+    def _maybe_report_level(self, data: bytes) -> None:
+        if self.level_report_interval <= 0:
+            return
+        now = time.monotonic()
+        if now - self._last_level_report_at < self.level_report_interval:
+            return
+        self._last_level_report_at = now
+        rms, peak = _int16_audio_stats(data)
+        if peak <= 0:
+            print("Mic level: silence")
+            return
+        dbfs = 20.0 * math.log10(max(rms, 1.0) / 32768.0)
+        peak_pct = peak / 32768.0 * 100.0
+        clipping = " clipping" if peak >= 32600 else ""
+        print(f"Mic level: rms {dbfs:.1f} dBFS, peak {peak_pct:.0f}%{clipping}")
 
     def stop(self) -> None:
         if self._stream is not None:
@@ -331,6 +366,83 @@ def _rest(on_viseme: Optional[VisemeCallback]) -> None:
 
 def _clean_recognized_text(text: str) -> str:
     return " ".join((text or "").split())
+
+
+def list_input_devices() -> str:
+    try:
+        import sounddevice
+    except Exception as exc:
+        return f"Could not list microphones because sounddevice is unavailable: {exc}"
+    try:
+        devices = sounddevice.query_devices()
+        default_input = int(sounddevice.default.device[0])
+    except Exception as exc:
+        return f"Could not list microphones: {exc}"
+    lines = ["Available microphone input devices:"]
+    for index, device in enumerate(devices):
+        input_channels = int(device.get("max_input_channels", 0) or 0)
+        if input_channels <= 0:
+            continue
+        marker = "*" if index == default_input else " "
+        name = str(device.get("name", "unknown"))
+        sample_rate = int(float(device.get("default_samplerate", 0.0) or 0.0))
+        lines.append(f"{marker} {index}: {name} ({input_channels} channels, default {sample_rate} Hz)")
+    if len(lines) == 1:
+        lines.append("No microphone input devices were reported by the OS.")
+    lines.append("Use --mic-device <index> to force Iris to listen through a specific device.")
+    return "\n".join(lines)
+
+
+def _normalize_input_device(device: str | None):
+    value = (device or "").strip()
+    if not value:
+        return None
+    if value.lstrip("+-").isdigit():
+        return int(value)
+    return value
+
+
+def _selected_input_device_label(sounddevice, device) -> str:
+    try:
+        info = sounddevice.query_devices(device, "input")
+    except Exception:
+        return "Microphone device: system default"
+    name = str(info.get("name", "system default"))
+    sample_rate = int(float(info.get("default_samplerate", 0.0) or 0.0))
+    return f"Microphone device: {name} (default {sample_rate} Hz)"
+
+
+def _apply_int16_gain(data: bytes, gain: float) -> bytes:
+    if not data or abs(gain - 1.0) < 0.01:
+        return data
+    samples = array("h")
+    samples.frombytes(data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for index, sample in enumerate(samples):
+        boosted = int(round(sample * gain))
+        samples[index] = max(-32768, min(32767, boosted))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def _int16_audio_stats(data: bytes) -> tuple[float, int]:
+    if not data:
+        return 0.0, 0
+    samples = array("h")
+    samples.frombytes(data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return 0.0, 0
+    total = 0.0
+    peak = 0
+    for sample in samples:
+        value = abs(int(sample))
+        peak = max(peak, value)
+        total += float(sample) * float(sample)
+    return math.sqrt(total / len(samples)), peak
 
 
 def _preferred_voice(voices):

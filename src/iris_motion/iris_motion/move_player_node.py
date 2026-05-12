@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from iris_msgs.action import PlayMoveSequence
@@ -52,11 +54,12 @@ class MovePlayerNode(Node):
             callback_group=cb,
         )
         self.create_service(PlayGesture, "/motion/play_gesture", self._on_play_gesture, callback_group=cb)
+        self.create_subscription(String, "/motion/pose_command", self._on_pose_command, 10)
 
         self.get_logger().info(f"move_player_node ready, moves_dir={self.moves_dir}")
 
     def _load_move(self, name: str) -> Optional[dict]:
-        path = self.moves_dir / f"{name}.json"
+        path = self.moves_dir / f"{_safe_move_name(name)}.json"
         if not path.exists():
             self.get_logger().error(f"move not found: {path}")
             return None
@@ -66,13 +69,13 @@ class MovePlayerNode(Node):
             self.get_logger().error(f"bad move json {path}: {e}")
             return None
 
-    def _publish_point(self, names, positions) -> None:
+    def _publish_point(self, names, positions, duration: float = 0.0) -> None:
         msg = JointTrajectory()
         msg.joint_names = list(names)
         msg.header.stamp = self.get_clock().now().to_msg()
         pt = JointTrajectoryPoint()
         pt.positions = [float(p) for p in positions]
-        pt.time_from_start = _duration_from_seconds(0.0)
+        pt.time_from_start = _duration_from_seconds(max(0.0, duration))
         msg.points.append(pt)
         self._cmd_pub.publish(msg)
 
@@ -171,6 +174,29 @@ class MovePlayerNode(Node):
         response.success = True
         response.message = f"playing {request.name}"
         return response
+
+    def _on_pose_command(self, msg: String) -> None:
+        try:
+            payload = json.loads(msg.data or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self.get_logger().warn("bad pose command JSON")
+            return
+        targets = payload.get("targets", {}) if isinstance(payload, dict) else {}
+        if not isinstance(targets, dict) or not targets:
+            self.get_logger().warn("pose command missing targets")
+            return
+        speed_scale = max(0.1, min(float(payload.get("speed_scale", 1.0) or 1.0), 4.0))
+        duration = max(0.05, float(payload.get("duration", 0.7) or 0.7) / speed_scale)
+        names = [str(name) for name in targets.keys()]
+        positions = [float(value) for value in targets.values()]
+        with self._active_lock:
+            self._publish_point(names, positions, duration)
+        self.get_logger().info(f"pose command → {len(names)} joints over {duration:.2f}s")
+
+
+def _safe_move_name(name: str) -> str:
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "").strip()).strip("_")
+    return value.lower()
 
 
 def main(args=None) -> None:

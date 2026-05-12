@@ -11,6 +11,20 @@ from iris_msgs.msg import Emotion, FaceDetectionArray, TouchEvent
 from iris_msgs.srv import PlayGesture, SpeakText
 
 
+WALK_COMMANDS = {
+    "walk_forward",
+    "walk_backward",
+    "turn_left",
+    "turn_right",
+    "step_left",
+    "step_right",
+    "stand_balanced",
+    "stop_walk",
+}
+
+AUTONOMOUS_COMMANDS = {"autonomous_motion", "autonomous_whole_body", "stop_autonomous_motion"}
+
+
 class OrchestratorNode(Node):
     def __init__(self) -> None:
         super().__init__("orchestrator_node")
@@ -30,6 +44,9 @@ class OrchestratorNode(Node):
         self._state_pub = self.create_publisher(String, "/orchestrator/state", 10)
         self._brain = self.create_client(SpeakText, "/brain/ask")
         self._motion = self.create_client(PlayGesture, "/motion/play_gesture")
+        self._walk_pub = self.create_publisher(String, "/motion/walk_command", 10)
+        self._autonomy_pub = self.create_publisher(String, "/motion/autonomy_command", 10)
+        self._pose_pub = self.create_publisher(String, "/motion/pose_command", 10)
 
         self.create_subscription(FaceDetectionArray, "/vision/faces", self._on_faces, 10)
         self.create_subscription(String, "/speech/transcript", self._on_transcript, 10)
@@ -69,10 +86,14 @@ class OrchestratorNode(Node):
     def _on_body_command(self, msg: String) -> None:
         name = ""
         speed_scale = 1.0
+        payload = {}
         try:
             payload = json.loads(msg.data or "{}")
-            name = str(payload.get("name", ""))
-            speed_scale = float(payload.get("speed_scale", 1.0) or 1.0)
+            if isinstance(payload, dict):
+                name = str(payload.get("name", ""))
+                speed_scale = float(payload.get("speed_scale", 1.0) or 1.0)
+            else:
+                payload = {}
         except (TypeError, ValueError, json.JSONDecodeError):
             name = (msg.data or "").strip()
         if not name:
@@ -80,6 +101,16 @@ class OrchestratorNode(Node):
         self._last_activity = time.monotonic()
         self._last_body_command = self._last_activity
         self._set_state("engaging")
+        if name in WALK_COMMANDS:
+            self._walk_pub.publish(String(data=json.dumps({"name": name, "speed_scale": speed_scale})))
+            return
+        if name in AUTONOMOUS_COMMANDS:
+            self._autonomy_pub.publish(String(data=json.dumps(payload or {"name": name, "speed_scale": speed_scale})))
+            return
+        targets = payload.get("targets") if isinstance(payload, dict) else None
+        if name in {"pose", "joint_pose"} and isinstance(targets, dict):
+            self._pose_pub.publish(String(data=json.dumps(payload)))
+            return
         self._play_gesture(name, speed_scale)
 
     def _on_emotion(self, msg: Emotion) -> None:

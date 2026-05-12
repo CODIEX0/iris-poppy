@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from typing import Callable, Optional, Tuple
@@ -9,7 +10,19 @@ from iris_desktop.types import EyeTarget, Touch
 
 
 class FaceWindow:
-    def __init__(self, width: int = 800, height: int = 480, fullscreen: bool = False) -> None:
+    def __init__(
+        self,
+        width: int = 800,
+        height: int = 480,
+        fullscreen: bool = False,
+        display: str = "",
+        video_driver: str = "",
+        hide_cursor: bool = False,
+    ) -> None:
+        if display:
+            os.environ["DISPLAY"] = display
+        if video_driver:
+            os.environ["SDL_VIDEODRIVER"] = video_driver
         import pygame
 
         self.width = width
@@ -26,6 +39,7 @@ class FaceWindow:
         flags = pygame.FULLSCREEN if fullscreen else 0
         self._screen = pygame.display.set_mode((width, height), flags)
         pygame.display.set_caption("Iris Desktop")
+        pygame.mouse.set_visible(not hide_cursor)
         self._clock = pygame.time.Clock()
         self._last_viseme_at = 0.0
 

@@ -23,6 +23,9 @@ class DeepgramAgent:
         speak_model: str = "aura-2-thalia-en",
         think_provider: str = "open_ai",
         think_model: str = "gpt-4o-mini",
+        websocket_ping_interval: Optional[float] = None,
+        websocket_ping_timeout: Optional[float] = None,
+        greeting: str = "Hi, I am Iris. I am ready to test voice mode.",
         echo_guard_seconds: float = 0.45,
         text_dedupe_seconds: float = 1.0,
         on_text: Optional[TextCallback] = None,
@@ -38,6 +41,9 @@ class DeepgramAgent:
         self.speak_model = speak_model
         self.think_provider = think_provider
         self.think_model = think_model
+        self.websocket_ping_interval = websocket_ping_interval
+        self.websocket_ping_timeout = websocket_ping_timeout
+        self.greeting = greeting
         self.echo_guard_seconds = echo_guard_seconds
         self.text_dedupe_seconds = text_dedupe_seconds
         self.on_text = on_text
@@ -71,11 +77,11 @@ class DeepgramAgent:
             import websockets
 
             headers = {"Authorization": f"Token {self.api_key}"}
-            websocket = await _connect(websockets, self.url, headers)
+            websocket = await _connect(websockets, self.url, headers, self.websocket_ping_interval, self.websocket_ping_timeout)
             async with websocket:
                 await websocket.send(json.dumps(self._settings()))
                 self._start_audio(sounddevice)
-                await asyncio.gather(self._send_audio(websocket), self._receive(websocket))
+                await asyncio.gather(self._send_audio(websocket), self._receive(websocket), self._send_keep_alive(websocket))
         except BaseException as exc:
             self.error = exc
             raise
@@ -97,7 +103,7 @@ class DeepgramAgent:
                     "prompt": self.prompt,
                 },
                 "speak": {"provider": {"type": "deepgram", "model": self.speak_model}},
-                "greeting": "Hi, I am Iris. I am ready to test voice mode.",
+                "greeting": self.greeting,
             },
         }
 
@@ -147,6 +153,14 @@ class DeepgramAgent:
                 continue
             await websocket.send(data)
 
+    async def _send_keep_alive(self, websocket) -> None:
+        assert self._stop is not None
+        while not self._stop.is_set():
+            await asyncio.sleep(8.0)
+            if self._stop.is_set():
+                return
+            await websocket.send(json.dumps({"type": "KeepAlive"}))
+
     async def _receive(self, websocket) -> None:
         assert self._stop is not None
         while not self._stop.is_set():
@@ -188,8 +202,8 @@ class DeepgramAgent:
         content = message.get("content") or message.get("text") or message.get("transcript")
         if content:
             text = str(content)
-            self._emit_text(role, text)
             await self._send_prompt_context_if_needed(websocket, message_type, role, text)
+            self._emit_text(role, text)
         elif message_type and message_type in {"UserStartedSpeaking", "AgentThinking"}:
             self._emit_text("status", message_type)
 
@@ -234,8 +248,9 @@ class DeepgramAgent:
         self.on_viseme(sequence[now_index], 0.08, 0.8)
 
 
-async def _connect(websockets, url: str, headers: dict):
+async def _connect(websockets, url: str, headers: dict, ping_interval: Optional[float], ping_timeout: Optional[float]):
+    kwargs = {"ping_interval": ping_interval, "ping_timeout": ping_timeout}
     try:
-        return await websockets.connect(url, extra_headers=headers)
+        return await websockets.connect(url, extra_headers=headers, **kwargs)
     except TypeError:
-        return await websockets.connect(url, additional_headers=headers)
+        return await websockets.connect(url, additional_headers=headers, **kwargs)
