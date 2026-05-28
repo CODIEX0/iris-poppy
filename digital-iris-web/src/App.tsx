@@ -23,7 +23,7 @@ export default function App() {
   const [emotion, setEmotion] = useState<Emotion>("curious");
   const [providerSettings, setProviderSettings] = useState<ProviderSettings>(() => loadProviderSettings());
 
-  const speech = useSpeech((text) => submitRef.current(text));
+  const speech = useSpeech((text) => submitRef.current(text), Boolean(health?.voice?.configured));
 
   useEffect(() => {
     messagesRef.current = messages;

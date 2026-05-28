@@ -1,7 +1,13 @@
 """Camera perception node for faces and simple hand gestures."""
 from __future__ import annotations
 
+import base64
+import json
+import os
 import platform
+import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -35,6 +41,30 @@ MOBILENET_SSD_LABELS = [
     "train",
     "tv_monitor",
 ]
+
+COCO_LABELS = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic_light",
+    "fire_hydrant", "stop_sign", "parking_meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
+    "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports_ball", "kite", "baseball_bat", "baseball_glove", "skateboard", "surfboard", "tennis_racket", "bottle",
+    "wine_glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot_dog", "pizza", "donut", "cake", "chair", "couch", "potted_plant", "bed",
+    "dining_table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell_phone", "microwave", "oven",
+    "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy_bear", "hair_drier", "toothbrush",
+]
+
+PREFERRED_YOLO_ONNX_FILES = ("yolo26l.onnx", "yolo26s.onnx", "yolo26n.onnx", "yolo11n.onnx")
+YOLO_INPUT_SIZE = 640
+YOLO_NMS_THRESHOLD = 0.45
+ROBOFLOW_DEFAULT_API_URL = "https://serverless.roboflow.com"
+DEFAULT_IGNORED_OBJECT_LABELS = {"bicycle"}
+STRICT_OBJECT_LABEL_RULES = {"bicycle": (0.82, 0.018)}
+MIN_NAMED_OBJECT_AREA_RATIO = 0.003
+
+TRAFFIC_SAFETY_LABELS = {
+    "bicycle", "bus", "car", "forklift", "motorbike", "motorcycle", "scooter", "train", "truck", "van", "vehicle",
+}
+DANGER_SAFETY_LABELS = {"fire", "flame", "smoke", "knife", "scissors", "weapon"}
 
 SUMMARY_EXCLUDED_OBJECT_LABELS = {"face", "profile_face", "upper_body", "full_body", "person", "eye", "smile", "hand", "object", "near_object"}
 
@@ -75,6 +105,23 @@ def _format_count(label: str, count: int) -> str:
     return f"{count} {label}s"
 
 
+def _default_ignored_object_labels() -> set[str]:
+    if os.getenv("IRIS_OBJECT_ALLOW_BICYCLES", "0").strip().lower() in {"1", "true", "yes", "on"}:
+        return set()
+    return set(DEFAULT_IGNORED_OBJECT_LABELS)
+
+
+def _parse_detection_label_set(value: str) -> set[str]:
+    labels: set[str] = set()
+    for item in value.replace(";", ",").split(","):
+        label = item.strip().lower().replace(" ", "_")
+        if label:
+            labels.add(label)
+            if label.endswith("s") and len(label) > 3:
+                labels.add(label[:-1])
+    return labels
+
+
 class VisionNode(Node):
     def __init__(self) -> None:
         super().__init__("vision_node")
@@ -92,7 +139,14 @@ class VisionNode(Node):
         self.declare_parameter("near_object_area_ratio", 0.12)
         self.declare_parameter("object_detection", "on")
         self.declare_parameter("object_model_dir", "~/iris_models/object_detection")
-        self.declare_parameter("object_confidence", 0.35)
+        self.declare_parameter("yolo_model_file", "")
+        self.declare_parameter("roboflow_model_id", os.getenv("IRIS_ROBOFLOW_MODEL_ID", ""))
+        self.declare_parameter("roboflow_api_key", os.getenv("IRIS_ROBOFLOW_API_KEY", os.getenv("ROBOFLOW_API_KEY", "")))
+        self.declare_parameter("roboflow_api_url", os.getenv("IRIS_ROBOFLOW_API_URL", ROBOFLOW_DEFAULT_API_URL))
+        self.declare_parameter("roboflow_timeout", float(os.getenv("IRIS_ROBOFLOW_TIMEOUT", "8.0")))
+        self.declare_parameter("roboflow_interval", float(os.getenv("IRIS_ROBOFLOW_INTERVAL", "3.0")))
+        self.declare_parameter("object_confidence", float(os.getenv("IRIS_OBJECT_CONFIDENCE", "0.55")))
+        self.declare_parameter("object_ignore_labels", os.getenv("IRIS_OBJECT_IGNORE_LABELS", ""))
 
         self.simulate = bool(self.get_parameter("simulate").value)
         self.show_preview = bool(self.get_parameter("show_preview").value)
@@ -101,13 +155,25 @@ class VisionNode(Node):
         self.near_object_area_ratio = float(self.get_parameter("near_object_area_ratio").value)
         self.object_detection = str(self.get_parameter("object_detection").value or "auto").lower()
         self.object_model_dir = Path(str(self.get_parameter("object_model_dir").value or "~/iris_models/object_detection")).expanduser()
+        self.yolo_model_file = str(self.get_parameter("yolo_model_file").value or "").strip()
+        self.roboflow_model_id = str(self.get_parameter("roboflow_model_id").value or "").strip().strip("/")
+        self.roboflow_api_key = str(self.get_parameter("roboflow_api_key").value or "").strip()
+        self.roboflow_api_url = str(self.get_parameter("roboflow_api_url").value or ROBOFLOW_DEFAULT_API_URL).strip().rstrip("/")
+        self.roboflow_timeout = max(0.5, float(self.get_parameter("roboflow_timeout").value))
+        self.roboflow_interval = max(1.0, float(self.get_parameter("roboflow_interval").value))
         self.object_confidence = float(self.get_parameter("object_confidence").value)
+        self.object_ignore_labels = _default_ignored_object_labels() | _parse_detection_label_set(str(self.get_parameter("object_ignore_labels").value or ""))
         self._cv2 = _try_import_cv2()
         self._mp = _try_import_mediapipe()
         self._hands = self._create_hands()
         self._cascades: dict[str, Any] = {}
         self._motion_model = None
         self._object_net = None
+        self._object_detector_kind = "none"
+        self._object_detector_name = "none"
+        self._last_roboflow_at = 0.0
+        self._last_roboflow_objects: List[VisionObject] = []
+        self._roboflow_last_error = ""
         self._face_detector = self._create_face_detector()
         self._camera_backend = "none"
         self._picamera2 = None
@@ -161,6 +227,19 @@ class VisionNode(Node):
     def _load_object_detector(self):
         if self.object_detection == "off":
             return None
+        if self._roboflow_configured():
+            self.get_logger().info(f"object recognition backend: Roboflow Universe ({self.roboflow_model_id}) with local fallback")
+        yolo_model = self._select_yolo_model()
+        if yolo_model is not None:
+            try:
+                net = self._cv2.dnn.readNetFromONNX(str(yolo_model))
+                self._object_detector_kind = "yolo"
+                self._object_detector_name = f"YOLO ONNX ({yolo_model.name})"
+                self.get_logger().info(f"object recognition backend: {self._object_detector_name}")
+                return net
+            except Exception as exc:
+                if self.object_detection == "on":
+                    self.get_logger().warn(f"YOLO object recognition unavailable: {exc}")
         prototxt = self.object_model_dir / "MobileNetSSD_deploy.prototxt"
         model = self.object_model_dir / "MobileNetSSD_deploy.caffemodel"
         if not prototxt.exists() or not model.exists():
@@ -169,12 +248,28 @@ class VisionNode(Node):
             return None
         try:
             net = self._cv2.dnn.readNetFromCaffe(str(prototxt), str(model))
+            self._object_detector_kind = "mobilenet_ssd"
+            self._object_detector_name = "MobileNet SSD"
             self.get_logger().info("object recognition backend: MobileNet SSD")
             return net
         except Exception as exc:
             if self.object_detection == "on":
                 self.get_logger().warn(f"object recognition unavailable: {exc}")
             return None
+
+    def _select_yolo_model(self) -> Path | None:
+        candidates: List[Path] = []
+        if self.yolo_model_file:
+            configured = Path(self.yolo_model_file).expanduser()
+            candidates.append(configured if configured.is_absolute() else self.object_model_dir / configured)
+        candidates.extend(self.object_model_dir / name for name in PREFERRED_YOLO_ONNX_FILES)
+        for path in candidates:
+            if path.exists():
+                return path
+        return None
+
+    def _roboflow_configured(self) -> bool:
+        return bool(self.roboflow_model_id and self.roboflow_api_key and self.roboflow_api_url)
 
     def _open_camera(self):
         if self.simulate or self._cv2 is None:
@@ -385,13 +480,19 @@ class VisionNode(Node):
         return detections
 
     def _detect_named_objects(self, frame, frame_width: int, frame_height: int) -> List[VisionObject]:
-        if self._object_net is None:
+        if self.object_detection == "off":
             return []
         bgr = self._frame_to_bgr(frame)
+        objects: List[VisionObject] = []
+        objects.extend(self._detect_roboflow_objects(bgr, frame_width, frame_height, time.monotonic()))
+        if self._object_net is None:
+            return self._dedupe_named_objects(objects)
+        if self._object_detector_kind == "yolo":
+            objects.extend(self._detect_yolo_objects(bgr, frame_width, frame_height))
+            return self._dedupe_named_objects(objects)
         blob = self._cv2.dnn.blobFromImage(bgr, 0.007843, (300, 300), 127.5)
         self._object_net.setInput(blob)
         detections = self._object_net.forward()
-        objects: List[VisionObject] = []
         for index in range(detections.shape[2]):
             confidence = float(detections[0, 0, index, 2])
             if confidence < self.object_confidence:
@@ -408,13 +509,152 @@ class VisionNode(Node):
             objects.append(self._object_from_rect(MOBILENET_SSD_LABELS[class_id], (left, top, box_width, box_height), frame_width, frame_height, confidence))
         return self._dedupe_named_objects(objects)
 
+    def _detect_roboflow_objects(self, bgr, frame_width: int, frame_height: int, now: float) -> List[VisionObject]:
+        if not self._roboflow_configured():
+            return []
+        if self._last_roboflow_at and now - self._last_roboflow_at < self.roboflow_interval:
+            return list(self._last_roboflow_objects)
+        self._last_roboflow_at = now
+        try:
+            ok, encoded = self._cv2.imencode(".jpg", bgr, [int(self._cv2.IMWRITE_JPEG_QUALITY), 82])
+            if not ok:
+                return list(self._last_roboflow_objects)
+            body = base64.b64encode(bytes(encoded)).decode("ascii").encode("ascii")
+            request = urllib.request.Request(
+                self._roboflow_endpoint(),
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=self.roboflow_timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            objects = self._parse_roboflow_predictions(payload, frame_width, frame_height)
+            self._last_roboflow_objects = self._dedupe_named_objects(objects)
+            self._roboflow_last_error = ""
+        except Exception as exc:
+            message = str(exc)
+            if message != self._roboflow_last_error and self.object_detection == "on":
+                self.get_logger().warn(f"Roboflow Universe object recognition unavailable: {message}")
+            self._roboflow_last_error = message
+        return list(self._last_roboflow_objects)
+
+    def _roboflow_endpoint(self) -> str:
+        endpoint = self.roboflow_model_id if self.roboflow_model_id.startswith(("http://", "https://")) else f"{self.roboflow_api_url}/{self.roboflow_model_id}"
+        query = urllib.parse.urlencode({"api_key": self.roboflow_api_key, "confidence": int(max(1, min(99, self.object_confidence * 100)))})
+        separator = "&" if "?" in endpoint else "?"
+        return f"{endpoint}{separator}{query}"
+
+    def _parse_roboflow_predictions(self, payload: Any, frame_width: int, frame_height: int) -> List[VisionObject]:
+        if not isinstance(payload, dict):
+            return []
+        predictions = payload.get("predictions")
+        if not isinstance(predictions, list):
+            return []
+        image = payload.get("image") if isinstance(payload.get("image"), dict) else {}
+        source_width = float(image.get("width") or frame_width)
+        source_height = float(image.get("height") or frame_height)
+        scale_x = float(frame_width) / max(1.0, source_width)
+        scale_y = float(frame_height) / max(1.0, source_height)
+        objects: List[VisionObject] = []
+        for prediction in predictions:
+            if not isinstance(prediction, dict):
+                continue
+            label = _normalize_detection_label(str(prediction.get("class") or prediction.get("class_name") or prediction.get("label") or ""))
+            if not label:
+                continue
+            confidence = float(prediction.get("confidence") or prediction.get("score") or 0.0)
+            if confidence < self.object_confidence:
+                continue
+            center_x = float(prediction.get("x") or 0.0) * scale_x
+            center_y = float(prediction.get("y") or 0.0) * scale_y
+            box_width = float(prediction.get("width") or 0.0) * scale_x
+            box_height = float(prediction.get("height") or 0.0) * scale_y
+            left = max(0, min(frame_width - 1, int(center_x - box_width * 0.5)))
+            top = max(0, min(frame_height - 1, int(center_y - box_height * 0.5)))
+            width = max(1, min(frame_width - left, int(box_width)))
+            height = max(1, min(frame_height - top, int(box_height)))
+            objects.append(self._object_from_rect(label, (left, top, width, height), frame_width, frame_height, confidence))
+        return objects
+
+    def _detect_yolo_objects(self, bgr, frame_width: int, frame_height: int) -> List[VisionObject]:
+        blob = self._cv2.dnn.blobFromImage(bgr, 1 / 255.0, (YOLO_INPUT_SIZE, YOLO_INPUT_SIZE), swapRB=True, crop=False)
+        self._object_net.setInput(blob)
+        output = self._object_net.forward()
+        rows = self._yolo_rows(output)
+        if rows.size == 0:
+            return []
+        boxes: List[List[int]] = []
+        scores: List[float] = []
+        class_ids: List[int] = []
+        feature_count = int(rows.shape[1])
+        has_objectness = feature_count > len(COCO_LABELS) + 4
+        class_offset = 5 if has_objectness else 4
+        class_count = min(len(COCO_LABELS), feature_count - class_offset)
+        if class_count <= 0:
+            return []
+        for row in rows:
+            class_scores = row[class_offset : class_offset + class_count]
+            class_id = int(row[class_offset : class_offset + class_count].argmax())
+            objectness = float(row[4]) if has_objectness else 1.0
+            confidence = objectness * float(class_scores[class_id])
+            if confidence < self.object_confidence:
+                continue
+            center_x, center_y, box_width, box_height = (float(row[0]), float(row[1]), float(row[2]), float(row[3]))
+            if max(abs(center_x), abs(center_y), abs(box_width), abs(box_height)) <= 2.0:
+                left = int((center_x - box_width / 2) * frame_width)
+                top = int((center_y - box_height / 2) * frame_height)
+                width = int(box_width * frame_width)
+                height = int(box_height * frame_height)
+            else:
+                left = int((center_x - box_width / 2) * frame_width / YOLO_INPUT_SIZE)
+                top = int((center_y - box_height / 2) * frame_height / YOLO_INPUT_SIZE)
+                width = int(box_width * frame_width / YOLO_INPUT_SIZE)
+                height = int(box_height * frame_height / YOLO_INPUT_SIZE)
+            left = max(0, min(frame_width - 1, left))
+            top = max(0, min(frame_height - 1, top))
+            width = max(1, min(frame_width - left, width))
+            height = max(1, min(frame_height - top, height))
+            boxes.append([left, top, width, height])
+            scores.append(confidence)
+            class_ids.append(class_id)
+        indices = self._cv2.dnn.NMSBoxes(boxes, scores, self.object_confidence, YOLO_NMS_THRESHOLD)
+        if len(indices) == 0:
+            return []
+        objects: List[VisionObject] = []
+        for index in indices.flatten()[:10]:
+            objects.append(self._object_from_rect(COCO_LABELS[class_ids[int(index)]], tuple(boxes[int(index)]), frame_width, frame_height, scores[int(index)]))
+        return objects
+
+    def _yolo_rows(self, output) -> Any:
+        array = output[0] if isinstance(output, (list, tuple)) else output
+        rows = array.squeeze()
+        if len(rows.shape) != 2:
+            return rows[:0]
+        if rows.shape[0] <= len(COCO_LABELS) + 8 and rows.shape[1] > rows.shape[0]:
+            rows = rows.T
+        return rows
+
     def _dedupe_named_objects(self, objects: List[VisionObject]) -> List[VisionObject]:
         kept: List[VisionObject] = []
         for item in sorted(objects, key=lambda detection: detection.confidence, reverse=True):
+            if not self._plausible_named_object(item):
+                continue
             if any(item.label == other.label and self._normalized_iou(item, other) > 0.42 for other in kept):
                 continue
             kept.append(item)
         return kept[:10]
+
+    def _plausible_named_object(self, item: VisionObject) -> bool:
+        if item.label in self.object_ignore_labels:
+            return False
+        strict_rule = STRICT_OBJECT_LABEL_RULES.get(item.label)
+        if strict_rule is not None:
+            min_confidence, min_area = strict_rule
+            if item.confidence < max(self.object_confidence, min_confidence) or item.area < min_area:
+                return False
+        if item.area >= MIN_NAMED_OBJECT_AREA_RATIO:
+            return True
+        return item.confidence >= max(0.75, self.object_confidence + 0.18)
 
     def _detect_near_objects(self, edges, frame_width: int, frame_height: int) -> List[VisionObject]:
         kernel = self._cv2.getStructuringElement(self._cv2.MORPH_RECT, (5, 5))
@@ -555,7 +795,9 @@ class VisionNode(Node):
         motion = "high" if motion_level > 0.12 else "some" if motion_level > 0.035 else "low"
         strongest = next((item for item in objects if item.near), objects[0] if objects else None)
         focus = f"; closest focus is {strongest.label.replace('_', ' ')} at {strongest.zone}" if strongest is not None else ""
-        return f"I see {', '.join(parts)}{focus}; light is {light}; motion is {motion}."
+        safety = _scene_safety_cues(objects, motion_level)
+        safety_text = f" Safety cues: {safety}." if safety != "none" else ""
+        return f"I see {', '.join(parts)}{focus}; light is {light}; motion is {motion}.{safety_text}"
 
     def _detect_gesture(self, frame) -> Optional[Gesture]:
         if self._cv2 is None or self._hands is None:
@@ -668,12 +910,50 @@ class VisionNode(Node):
                 top = int(item.y * height)
                 box_width = int(item.width * width)
                 box_height = int(item.height * height)
-                color = (220, 140, 80) if item.near else (220, 180, 80)
-                self._cv2.rectangle(frame, (left, top), (left + box_width, top + box_height), color, 1)
-                self._cv2.putText(frame, item.label, (left, max(14, top - 4)), self._cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
-            self._cv2.putText(frame, scene.summary[:80], (20, height - 20), self._cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1)
+                color = (70, 90, 245) if item.near else (220, 180, 80)
+                self._cv2.rectangle(frame, (left, top), (left + box_width, top + box_height), color, 2 if item.near else 1)
+                label = f"{item.label.replace('_', ' ')} {int(item.confidence * 100)}%"
+                if item.near:
+                    label = f"NEAR {label}"
+                self._draw_preview_label(frame, label, left, max(18, top - 6), color)
+            light = "bright" if scene.brightness > 0.62 else "dim" if scene.brightness < 0.28 else "moderate"
+            motion = "high" if scene.motion_level > 0.12 else "some" if scene.motion_level > 0.035 else "low"
+            safety = _scene_safety_cues(list(scene.objects), float(scene.motion_level))
+            lines = [
+                f"Iris ROS vision | {self._object_detector_name if self._object_net is not None else 'vision only'}",
+                f"people {scene.people_count} | objects {len(scene.objects)} | light {light} | motion {motion}",
+                scene.summary[:92],
+            ]
+            if safety != "none":
+                lines.append(f"Safety: {safety}"[:92])
+            self._draw_preview_panel(frame, lines)
         self._cv2.imshow("Iris eyes", frame)
         self._cv2.waitKey(1)
+
+    def _draw_preview_label(self, frame, text: str, left: int, baseline: int, color) -> None:
+        font = self._cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.45
+        thickness = 1
+        (text_width, text_height), _baseline = self._cv2.getTextSize(text, font, scale, thickness)
+        frame_height, frame_width = frame.shape[:2]
+        x = max(0, min(left, frame_width - text_width - 8))
+        y = max(text_height + 6, min(baseline, frame_height - 6))
+        self._cv2.rectangle(frame, (x, y - text_height - 6), (x + text_width + 8, y + 4), (14, 18, 22), -1)
+        self._cv2.rectangle(frame, (x, y - text_height - 6), (x + text_width + 8, y + 4), color, 1)
+        self._cv2.putText(frame, text, (x + 4, y - 3), font, scale, (245, 245, 245), thickness, self._cv2.LINE_AA)
+
+    def _draw_preview_panel(self, frame, lines: List[str]) -> None:
+        font = self._cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.46
+        thickness = 1
+        sizes = [self._cv2.getTextSize(line, font, scale, thickness)[0] for line in lines]
+        panel_width = min(frame.shape[1] - 20, max((size[0] for size in sizes), default=0) + 20)
+        panel_height = 16 + len(lines) * 20
+        self._cv2.rectangle(frame, (10, 10), (10 + panel_width, 10 + panel_height), (14, 18, 22), -1)
+        self._cv2.rectangle(frame, (10, 10), (10 + panel_width, 10 + panel_height), (80, 220, 210), 1)
+        for index, line in enumerate(lines):
+            color = (245, 245, 245) if index == 0 else (210, 220, 215)
+            self._cv2.putText(frame, line[:96], (20, 34 + index * 20), font, scale, color, thickness, self._cv2.LINE_AA)
 
     def destroy_node(self) -> bool:
         if self._capture is not None:
@@ -686,6 +966,26 @@ class VisionNode(Node):
         if self._cv2 is not None and self.show_preview:
             self._cv2.destroyAllWindows()
         return super().destroy_node()
+
+
+def _normalize_detection_label(label: str) -> str:
+    cleaned = "_".join((label or "").strip().lower().replace("-", " ").split())
+    return cleaned[:64]
+
+
+def _scene_safety_cues(objects: List[VisionObject], motion_level: float) -> str:
+    cues: List[str] = []
+    for item in objects:
+        label = item.label.replace("_", " ").lower()
+        tokens = set(label.split())
+        is_traffic = bool(tokens & TRAFFIC_SAFETY_LABELS) or label in TRAFFIC_SAFETY_LABELS
+        is_danger = bool(tokens & DANGER_SAFETY_LABELS) or label in DANGER_SAFETY_LABELS
+        if is_traffic and (item.near or item.area >= 0.10 or "center" in item.zone):
+            motion = " with high scene motion" if motion_level > 0.12 else ""
+            cues.append(f"{label} is prominent at {item.zone}{motion}; advise moving aside or stepping back if it is approaching")
+        elif is_danger and (item.near or item.area >= 0.04):
+            cues.append(f"{label} is visible at {item.zone}; advise keeping distance and asking an adult if needed")
+    return "; ".join(cues[:3]) if cues else "none"
 
 
 def main(args=None) -> None:

@@ -9,19 +9,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check Iris's local Ollama Llama brain.")
-    parser.add_argument("--model", default="llama3.2:1b")
+    parser = argparse.ArgumentParser(description="Check Iris's local Ollama brain.")
+    parser.add_argument("--model", default="qwen2.5:3b")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--timeout", type=float, default=90.0)
+    parser.add_argument("--num-predict", type=int, default=48)
     args = parser.parse_args()
 
     sys.path.insert(0, str(ROOT / "desktop"))
     from iris_desktop.brain import OfflineBrain
 
-    brain = OfflineBrain("ollama", args.ollama_url, args.model)
+    brain = OfflineBrain("ollama", args.ollama_url, args.model, args.timeout, args.num_predict)
     print(brain.status)
     if not brain.use_ollama:
         raise RuntimeError(brain.status)
-    reply = brain.reply("In one short sentence, explain why local reasoning is useful for a robot.")
+    reply = brain.reply("In one short sentence, say Iris can think offline.")
     if not brain.use_ollama:
         raise RuntimeError(brain.status)
     if not reply.text:

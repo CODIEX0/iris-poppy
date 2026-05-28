@@ -33,7 +33,7 @@ Digital Iris supports these providers:
 
 | Provider | Default model | API key source |
 |---|---|---|
-| Ollama | `llama3.2:3b` | No key required |
+| Ollama | `qwen2.5:7b` | No key required |
 | OpenAI | `gpt-4o-mini` | UI, `OPENAI_API_KEY`, or Docker env |
 | Anthropic | `claude-3-5-sonnet-latest` | UI, `ANTHROPIC_API_KEY`, or Docker env |
 | Google Gemini | `gemini-2.0-flash` | UI, `GEMINI_API_KEY`, or Docker env |
@@ -59,9 +59,10 @@ The best practical Ollama set for Digital Iris is stored in
 
 | Model | Vendor | Why use it |
 |---|---|---|
-| `llama3.2:3b` | Meta | Fast default for smaller machines |
+| `qwen2.5:7b` | Alibaba | Strongest practical installed local default for Digital Iris |
+| `qwen2.5:3b` | Alibaba | Faster fallback for smaller machines |
+| `llama3.2:3b` | Meta | Fast fallback for smaller machines |
 | `llama3.1:8b` | Meta | Stronger balanced local reasoning |
-| `qwen2.5:7b-instruct` | Alibaba | Good STEM, coding, and instruction following |
 | `mistral-nemo:latest` | Mistral | Strong general assistant behavior |
 | `gemma2:9b` | Google | Clear explanations and tutoring tone |
 | `phi3:mini` | Microsoft | Small CPU-friendly fallback |
@@ -75,8 +76,25 @@ For server-side defaults, edit `.env` before starting the app:
 ```bash
 IRIS_AI_PROVIDER=ollama
 IRIS_OLLAMA_URL=http://localhost:11434
-IRIS_OLLAMA_MODEL=llama3.2:3b
+IRIS_OLLAMA_MODEL=qwen2.5:7b
 ```
+
+### Roboflow Universe Vision
+
+Digital Iris loads local YOLO26-L first from
+[models/vision/yolo26l.onnx](models/vision/yolo26l.onnx). You can add hosted
+Roboflow Universe models for specialist labels such as traffic, safety gear,
+fire/smoke, tools, or road signs without exposing the API key to the browser:
+
+```bash
+IRIS_ROBOFLOW_MODEL_ID=workspace-project/3
+IRIS_ROBOFLOW_API_KEY=your-key
+```
+
+The Vision panel overlays live bounding boxes, labels, confidence scores,
+detector status, lighting/motion metrics, and safety cues on top of the camera.
+Starter dataset/model search targets are listed in
+[models/roboflow-universe-models.txt](models/roboflow-universe-models.txt).
 
 For Docker Desktop with Ollama running on the host, use:
 
@@ -130,7 +148,7 @@ Then set this in `.env` for the web app container:
 ```bash
 IRIS_AI_PROVIDER=ollama
 IRIS_OLLAMA_URL=http://ollama:11434
-IRIS_OLLAMA_MODEL=llama3.2:3b
+IRIS_OLLAMA_MODEL=qwen2.5:7b
 ```
 
 Build and run without Compose:

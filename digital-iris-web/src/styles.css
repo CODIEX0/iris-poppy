@@ -294,6 +294,79 @@ select {
   transform: scaleX(-1);
 }
 
+.vision-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.vision-box {
+  position: absolute;
+  min-width: 28px;
+  min-height: 22px;
+  border: 1px solid rgba(55, 216, 204, 0.92);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 18px rgba(55, 216, 204, 0.08);
+}
+
+.vision-box.near {
+  border-color: #ffb199;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 22px rgba(255, 177, 153, 0.13);
+}
+
+.vision-box span {
+  position: absolute;
+  left: -1px;
+  top: -24px;
+  max-width: 180px;
+  padding: 3px 6px;
+  color: #f4f1e8;
+  background: rgba(13, 17, 20, 0.86);
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  font-size: 0.68rem;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vision-box.near span {
+  color: #ffb199;
+}
+
+.vision-hud {
+  position: absolute;
+  left: 8px;
+  right: 28px;
+  bottom: 8px;
+  display: grid;
+  gap: 2px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid rgba(244, 241, 232, 0.18);
+  border-radius: 6px;
+  background: rgba(13, 17, 20, 0.78);
+  color: #f4f1e8;
+}
+
+.vision-hud strong,
+.vision-hud span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vision-hud strong {
+  font-size: 0.72rem;
+}
+
+.vision-hud span {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+
 .status-dot {
   position: absolute;
   right: 10px;

@@ -127,7 +127,7 @@ class BrainNode(Node):
         self.declare_parameter("backend", "auto")
         self.declare_parameter("groq_model", "llama-3.1-8b-instant")
         self.declare_parameter("ollama_url", "http://127.0.0.1:11434")
-        self.declare_parameter("ollama_model", "llama3.2:1b")
+        self.declare_parameter("ollama_model", "qwen2.5:7b")
         self.declare_parameter("gemini_model", "gemini-2.0-flash")
         self.declare_parameter("max_tokens", 150)
         self.declare_parameter("temperature", 0.7)

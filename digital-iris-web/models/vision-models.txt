@@ -1,4 +1,6 @@
 # Open-source object detection models staged for local Digital Iris perception.
 # Downloaded model files live under models/vision/ and are intentionally ignored by git.
+yolo26l.onnx https://github.com/ultralytics/assets/releases/latest/download/yolo26l.onnx
+yolo26n.onnx https://github.com/ultralytics/assets/releases/latest/download/yolo26n.onnx
 yolo11n.onnx https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.onnx
 tinyyolov2-8.onnx https://github.com/onnx/models/raw/main/validated/vision/object_detection_segmentation/tiny-yolov2/model/tinyyolov2-8.onnx

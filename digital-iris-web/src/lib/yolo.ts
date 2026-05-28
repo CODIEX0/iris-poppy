@@ -2,11 +2,13 @@ import * as ort from "onnxruntime-web";
 
 import type { VisionDetection } from "./types";
 
-const YOLO_MODEL_URL = "/models/vision/yolo11n.onnx";
+const YOLO_MODEL_URLS = ["/models/vision/yolo26l.onnx", "/models/vision/yolo26s.onnx", "/models/vision/yolo26n.onnx", "/models/vision/yolo11n.onnx"];
 const INPUT_SIZE = 640;
 const SCORE_THRESHOLD = 0.35;
 const NMS_THRESHOLD = 0.45;
 const MAX_DETECTIONS = 12;
+const SUPPRESSED_LABELS = new Set(["bicycle"]);
+const STRICT_LABEL_RULES = new Map<string, { minScore: number; minArea: number }>([["bicycle", { minScore: 0.82, minArea: 0.018 }]]);
 
 const COCO_CLASSES = [
   "person",
@@ -96,12 +98,27 @@ export type YoloDetector = {
   detect: (video: HTMLVideoElement) => Promise<VisionDetection[]>;
 };
 
-export async function createYoloDetector(modelUrl = YOLO_MODEL_URL): Promise<YoloDetector> {
+export async function createYoloDetector(modelUrls: string | string[] = YOLO_MODEL_URLS): Promise<YoloDetector> {
   ort.env.wasm.numThreads = 1;
-  const session = await ort.InferenceSession.create(modelUrl, {
-    executionProviders: ["wasm"],
-    graphOptimizationLevel: "all"
-  });
+  const urls = Array.isArray(modelUrls) ? modelUrls : [modelUrls];
+  let lastError: unknown;
+  let activeModelUrl = urls[0] ?? "";
+  let session: ort.InferenceSession | null = null;
+  for (const modelUrl of urls) {
+    try {
+      session = await ort.InferenceSession.create(modelUrl, {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all"
+      });
+      activeModelUrl = modelUrl;
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (!session) {
+    throw lastError instanceof Error ? lastError : new Error("No YOLO ONNX model could be loaded.");
+  }
   const canvas = document.createElement("canvas");
   canvas.width = INPUT_SIZE;
   canvas.height = INPUT_SIZE;
@@ -111,7 +128,7 @@ export async function createYoloDetector(modelUrl = YOLO_MODEL_URL): Promise<Yol
   }
 
   return {
-    detector: "YOLO11n ONNX",
+    detector: detectorName(activeModelUrl),
     detect: async (video: HTMLVideoElement) => {
       const frame = preprocessFrame(video, context);
       const inputName = session.inputNames[0];
@@ -191,7 +208,8 @@ function parseYoloOutput(output: ort.Tensor, frame: FrameTransform, videoWidth: 
     }
     const objectness = hasObjectness ? read(4, candidateIndex) : 1;
     const score = objectness * bestClassScore;
-    if (score < SCORE_THRESHOLD) {
+    const label = COCO_CLASSES[bestClass] || `object ${bestClass}`;
+    if (score < SCORE_THRESHOLD || SUPPRESSED_LABELS.has(label)) {
       continue;
     }
 
@@ -209,9 +227,13 @@ function parseYoloOutput(output: ort.Tensor, frame: FrameTransform, videoWidth: 
       continue;
     }
     const area = Math.min(1, Math.max(0, (boxWidth * boxHeight) / (videoWidth * videoHeight)));
+    const strictRule = STRICT_LABEL_RULES.get(label);
+    if (strictRule && (score < strictRule.minScore || area < strictRule.minArea)) {
+      continue;
+    }
     candidates.push({
       id: `yolo-${bestClass}-${candidateIndex}-${Math.round(score * 1000)}`,
-      label: COCO_CLASSES[bestClass] || `object ${bestClass}`,
+      label,
       score,
       bbox: [left, top, boxWidth, boxHeight],
       zone: zoneForBox([left, top, boxWidth, boxHeight], videoWidth, videoHeight),
@@ -258,4 +280,15 @@ function zoneForBox([left, top, width, height]: [number, number, number, number]
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function detectorName(modelUrl: string): string {
+  const fileName = modelUrl.split("/").pop() || modelUrl;
+  if (fileName.toLowerCase().startsWith("yolo26")) {
+    return `YOLOv26 ONNX (${fileName})`;
+  }
+  if (fileName.toLowerCase().startsWith("yolo11")) {
+    return `YOLO11 ONNX (${fileName})`;
+  }
+  return `YOLO ONNX (${fileName})`;
 }

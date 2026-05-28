@@ -16,7 +16,9 @@ services:
       PORT: 8080
       IRIS_AI_PROVIDER: ${IRIS_AI_PROVIDER:-ollama}
       IRIS_OLLAMA_URL: ${IRIS_OLLAMA_URL:-http://ollama:11434}
-      IRIS_OLLAMA_MODEL: ${IRIS_OLLAMA_MODEL:-llama3.2:3b}
+      IRIS_OLLAMA_MODEL: ${IRIS_OLLAMA_MODEL:-qwen2.5:7b}
+      IRIS_ROBOFLOW_MODEL_ID: ${IRIS_ROBOFLOW_MODEL_ID:-}
+      IRIS_ROBOFLOW_API_KEY: ${IRIS_ROBOFLOW_API_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

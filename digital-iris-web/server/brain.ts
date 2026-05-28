@@ -70,7 +70,7 @@ export type BrainStatus = {
 };
 
 export const PROVIDER_PRESETS: Array<{ provider: AiProvider; label: string; defaultModel: string; needsApiKey: boolean }> = [
-  { provider: "ollama", label: "Ollama", defaultModel: "llama3.2:3b", needsApiKey: false },
+  { provider: "ollama", label: "Ollama", defaultModel: "qwen2.5:7b", needsApiKey: false },
   { provider: "openai", label: "OpenAI", defaultModel: "gpt-4o-mini", needsApiKey: true },
   { provider: "anthropic", label: "Anthropic", defaultModel: "claude-3-5-sonnet-latest", needsApiKey: true },
   { provider: "gemini", label: "Google Gemini", defaultModel: "gemini-2.0-flash", needsApiKey: true },
@@ -89,6 +89,7 @@ const SYSTEM_PROMPT = [
   "Use browser vision context as sensor evidence when it is provided.",
   "Do not invent visible objects that are not in the vision context, and say when the camera evidence is uncertain.",
   "You can give practical advice about objects, safety, learning, and planning based on what the browser sees.",
+  "When vision context includes a safety cue, explain the practical action briefly, such as stepping back from an approaching vehicle.",
   "Never claim to identify who a person is.",
   "Return strict JSON only: {\"text\": string, \"emotion\": \"happy\" | \"sad\" | \"curious\" | \"thinking\" | \"excited\" | \"neutral\"}."
 ].join(" ");
@@ -140,19 +141,32 @@ export async function askBrain(input: ChatRequest): Promise<BrainReply> {
 
   const messages = buildMessages(input);
   let raw = "";
+  let usedConfig = config;
   try {
     raw = await chatProvider(config, messages);
   } catch (error) {
-    if (error instanceof BrainUnavailableError) {
+    if (config.provider !== "ollama" && process.env.IRIS_DISABLE_OLLAMA_FALLBACK !== "1") {
+      const fallbackConfig = readOllamaConfig();
+      try {
+        raw = await chatOllama(fallbackConfig, messages);
+        usedConfig = fallbackConfig;
+      } catch {
+        if (error instanceof BrainUnavailableError) {
+          throw error;
+        }
+        throw new BrainUnavailableError(providerConnectionMessage(config, error));
+      }
+    } else if (error instanceof BrainUnavailableError) {
       throw error;
+    } else {
+      throw new BrainUnavailableError(providerConnectionMessage(config, error));
     }
-    throw new BrainUnavailableError(providerConnectionMessage(config, error));
   }
   const parsed = parseModelReply(raw);
   return {
     ...parsed,
-    provider: config.provider,
-    model: config.model
+    provider: usedConfig.provider,
+    model: usedConfig.model
   };
 }
 
@@ -257,7 +271,16 @@ function readConfig(settings?: ProviderSettings): BrainConfig {
     provider: "ollama",
     configured: true,
     baseUrl: normalizeBaseUrl(settings?.baseUrl || process.env.IRIS_OLLAMA_URL || "http://localhost:11434"),
-    model: settings?.model || process.env.IRIS_OLLAMA_MODEL || "llama3.2:3b"
+    model: settings?.model || process.env.IRIS_OLLAMA_MODEL || "qwen2.5:7b"
+  };
+}
+
+function readOllamaConfig(): BrainConfig {
+  return {
+    provider: "ollama",
+    configured: true,
+    baseUrl: normalizeBaseUrl(process.env.IRIS_OLLAMA_URL || "http://localhost:11434"),
+    model: process.env.IRIS_OLLAMA_MODEL || "qwen2.5:7b"
   };
 }
 
@@ -323,7 +346,29 @@ function formatVisualContext(context?: BrowserVisionContext): string {
   const scene = metrics
     ? ` Scene summary: ${metrics.summary}. Lighting=${metrics.lighting} (${metrics.brightness.toFixed(2)}), motion=${metrics.motion} (${metrics.motionLevel.toFixed(3)}), frame=${metrics.frameSize}, detector=${metrics.detector}.`
     : "";
-  return `Browser vision context: ${detections}.${scene} Use only these visible detections and local scene metrics as evidence.`;
+  const safety = safetyCues(context.detections, metrics?.motionLevel || 0);
+  const safetyText = safety ? ` Safety cues: ${safety}.` : "";
+  return `Browser vision context: ${detections}.${scene}${safetyText} Use only these visible detections and local scene metrics as evidence.`;
+}
+
+const TRAFFIC_SAFETY_LABELS = new Set(["bicycle", "bus", "car", "forklift", "motorbike", "motorcycle", "scooter", "train", "truck", "van", "vehicle"]);
+const DANGER_SAFETY_LABELS = new Set(["fire", "flame", "smoke", "knife", "scissors", "weapon"]);
+
+function safetyCues(detections: BrowserVisionDetection[], motionLevel: number): string {
+  const cues = detections.flatMap((item) => {
+    const label = item.label.toLowerCase().replace(/[_-]+/g, " ");
+    const tokens = new Set(label.split(/\s+/));
+    const traffic = [...tokens].some((token) => TRAFFIC_SAFETY_LABELS.has(token)) || TRAFFIC_SAFETY_LABELS.has(label);
+    const danger = [...tokens].some((token) => DANGER_SAFETY_LABELS.has(token)) || DANGER_SAFETY_LABELS.has(label);
+    if (traffic && (item.near || (item.area || 0) >= 0.1 || item.zone.includes("center"))) {
+      return [`${label} is prominent at ${item.zone}${motionLevel > 0.12 ? " with high scene motion" : ""}; advise moving aside or stepping back if it is approaching`];
+    }
+    if (danger && (item.near || (item.area || 0) >= 0.04)) {
+      return [`${label} is visible at ${item.zone}; advise keeping distance`];
+    }
+    return [];
+  });
+  return cues.slice(0, 3).join("; ");
 }
 
 async function chatProvider(config: BrainConfig, messages: ChatMessage[]): Promise<string> {

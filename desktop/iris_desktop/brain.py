@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from typing import Dict, List
 
@@ -24,11 +25,16 @@ SYSTEM_PROMPT = (
     "script. Reason from it when the user asks what you see, asks what something "
     "is, or asks for advice about something visible. Prefer the AI visual "
     "description over fixed MobileNet labels when they conflict, but say when you "
-    "are unsure. Do not claim to identify who someone is. End every reply "
+    "are unsure. Never invent visible objects: if an object is not in the current "
+    "named detections or AI visual description, say you do not see it clearly. "
+    "Do not claim to identify who someone is. End every reply "
     "with [EMOTION: neutral], choosing from happy, sad, curious, thinking, excited, "
     "neutral. Speak in plain text only. Do not use markdown formatting, bullets, or "
     "asterisks for emphasis."
 )
+
+DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
+DEFAULT_OLLAMA_FALLBACK_MODELS = ("qwen2.5:3b", "qwen2.5:7b", "llama3.2:3b", "phi3:mini")
 
 
 def clean_spoken_text(text: str) -> str:
@@ -53,10 +59,21 @@ def parse_emotion(text: str) -> Reply:
 
 
 class OfflineBrain:
-    def __init__(self, backend: str = "auto", ollama_url: str = "http://127.0.0.1:11434", model: str = "llama3.2:1b") -> None:
+    def __init__(
+        self,
+        backend: str = "auto",
+        ollama_url: str = "http://127.0.0.1:11434",
+        model: str = DEFAULT_OLLAMA_MODEL,
+        timeout_sec: float | None = None,
+        num_predict: int | None = None,
+    ) -> None:
         self.backend = backend
         self.ollama_url = ollama_url.rstrip("/")
-        self.model = model
+        self.requested_model = model or DEFAULT_OLLAMA_MODEL
+        self.model = self.requested_model
+        self.timeout_sec = max(15.0, float(timeout_sec if timeout_sec is not None else os.getenv("IRIS_OLLAMA_TIMEOUT", "90")))
+        self.num_predict = max(24, min(140, int(num_predict if num_predict is not None else os.getenv("IRIS_OLLAMA_NUM_PREDICT", "64"))))
+        self.available_models: set[str] = set()
         self.history: List[Dict[str, str]] = []
         self.status = "local fallback brain"
         self.use_ollama = backend in {"auto", "ollama"} and self._ollama_ready()
@@ -70,10 +87,13 @@ class OfflineBrain:
         except Exception as exc:
             self.status = f"Ollama unavailable at {self.ollama_url}: {exc.__class__.__name__}"
             return False
-        if _model_is_available(self.model, names):
+        self.available_models = names
+        selected = self._first_available_model([self.requested_model, *DEFAULT_OLLAMA_FALLBACK_MODELS])
+        if selected:
+            self.model = selected
             self.status = f"local Ollama brain: {self.model}"
             return True
-        self.status = f"Ollama is running, but model {self.model!r} is not installed"
+        self.status = f"Ollama is running, but no supported offline brain model is installed. Tried {self.requested_model}, {', '.join(DEFAULT_OLLAMA_FALLBACK_MODELS)}"
         return False
 
     def reply(self, user_text: str, context: str | None = None) -> Reply:
@@ -81,11 +101,17 @@ class OfflineBrain:
         if not user_text:
             return Reply("", "neutral")
         if self.use_ollama:
-            try:
-                return self._ollama_reply(user_text, context)
-            except Exception as exc:
-                self.use_ollama = False
-                self.status = f"Ollama brain failed: {_ollama_exception_message(exc)}"
+            failures: list[str] = []
+            for model in self._reply_models():
+                self.model = model
+                try:
+                    reply = self._ollama_reply(user_text, context)
+                    self.status = f"local Ollama brain: {self.model}"
+                    return reply
+                except Exception as exc:
+                    failures.append(f"{model}: {_ollama_exception_message(exc)}")
+            self.use_ollama = False
+            self.status = f"Ollama brain failed: {'; '.join(failures[:3])}"
         return self._fallback_reply(context)
 
     def _ollama_reply(self, user_text: str, context: str | None = None) -> Reply:
@@ -98,9 +124,9 @@ class OfflineBrain:
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "options": {"temperature": 0.7, "num_predict": 140},
+            "options": {"temperature": 0.55, "num_predict": self.num_predict},
         }
-        response = httpx.post(f"{self.ollama_url}/api/chat", json=payload, timeout=45.0)
+        response = httpx.post(f"{self.ollama_url}/api/chat", json=payload, timeout=self.timeout_sec)
         response.raise_for_status()
         raw = response.json().get("message", {}).get("content", "")
         self.history.append({"role": "user", "content": user_text})
@@ -118,6 +144,21 @@ class OfflineBrain:
             "My thinking brain is offline right now. Please start Ollama or online mode so I can reason with you.",
             "thinking",
         )
+
+    def _first_available_model(self, candidates: list[str]) -> str:
+        for candidate in candidates:
+            if _model_is_available(candidate, self.available_models):
+                return candidate
+        return ""
+
+    def _reply_models(self) -> list[str]:
+        candidates = [self.model, *DEFAULT_OLLAMA_FALLBACK_MODELS]
+        ordered: list[str] = []
+        for candidate in candidates:
+            if candidate in ordered or not _model_is_available(candidate, self.available_models):
+                continue
+            ordered.append(candidate)
+        return ordered or [self.model]
 
 
 def _extract_context_value(context: str | None, label: str) -> str:

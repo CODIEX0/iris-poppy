@@ -6,7 +6,7 @@ brain_node:
     backend: auto  # Gemini first, Groq second, Ollama third.
     groq_model: llama-3.1-8b-instant
     ollama_url: http://127.0.0.1:11434
-    ollama_model: llama3.2:1b
+    ollama_model: qwen2.5:7b
     gemini_model: gemini-2.0-flash
     max_tokens: 150
     temperature: 0.7
@@ -41,7 +41,14 @@ vision_node:
     near_object_area_ratio: 0.12
     object_detection: on  # auto, on, or off
     object_model_dir: ~/iris_models/object_detection
-    object_confidence: 0.35
+    yolo_model_file: yolo26l.onnx
+    roboflow_model_id: ""
+    roboflow_api_key: ""
+    roboflow_api_url: https://serverless.roboflow.com
+    roboflow_timeout: 8.0
+    roboflow_interval: 3.0
+    object_confidence: 0.55
+    object_ignore_labels: bicycle
 
 face_node:
   ros__parameters:

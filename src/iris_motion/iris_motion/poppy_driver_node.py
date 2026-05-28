@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, Optional
 
@@ -247,12 +248,12 @@ class _RestRobot:
     backend = "rest"
 
     def __init__(self, base_url: str, timeout_sec: float, wait_for_moves: bool = False) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _normalize_rest_base_url(base_url)
         self.timeout_sec = timeout_sec
         self.wait_for_moves = wait_for_moves
         self._enabled_motors: set[str] = set()
         self._last_refresh = 0.0
-        motor_names = self._motor_names()
+        motor_names = self._resolve_motor_names(base_url)
         self.motors = [_RestMotor(name) for name in motor_names]
         for motor in self.motors:
             setattr(self, motor.name, motor)
@@ -308,6 +309,16 @@ class _RestRobot:
             raise RuntimeError("Poppy REST API did not return any motors")
         return [str(name) for name in names]
 
+    def _resolve_motor_names(self, base_url: str) -> list[str]:
+        errors: list[str] = []
+        for candidate in _candidate_rest_base_urls(base_url):
+            self.base_url = candidate
+            try:
+                return self._motor_names()
+            except Exception as exc:
+                errors.append(f"{candidate}: {exc}")
+        raise RuntimeError("; ".join(errors) or "Poppy REST API unavailable")
+
     def _enable_motor(self, name: str) -> None:
         if name in self._enabled_motors:
             return
@@ -354,6 +365,28 @@ class _RestRobot:
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/{path.lstrip('/')}"
+
+
+def _normalize_rest_base_url(value: str) -> str:
+    value = (value or "http://poppy.local:8080").strip().rstrip("/")
+    if not urllib.parse.urlsplit(value).scheme:
+        value = f"http://{value}"
+    return value
+
+
+def _candidate_rest_base_urls(value: str) -> list[str]:
+    base_url = _normalize_rest_base_url(value)
+    candidates = [base_url]
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.hostname and parsed.port is None:
+        netloc = parsed.hostname
+        if parsed.username:
+            userinfo = parsed.username
+            if parsed.password:
+                userinfo = f"{userinfo}:{parsed.password}"
+            netloc = f"{userinfo}@{netloc}"
+        candidates.append(urllib.parse.urlunsplit((parsed.scheme, f"{netloc}:8080", parsed.path, parsed.query, parsed.fragment)).rstrip("/"))
+    return list(dict.fromkeys(candidates))
 
 
 def main(args=None) -> None:

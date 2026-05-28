@@ -90,6 +90,8 @@ class ReconnectingRestPoppyBodyController(BodyController):
         return _normalize_base_url(self.requested_base_url)
 
     def available_moves(self) -> tuple[str, ...]:
+        if self._controller is not None:
+            return self._controller.available_moves()
         return available_move_names(self.moves_dir)
 
     def play_command(self, command: BodyCommand) -> bool:
@@ -111,6 +113,8 @@ class ReconnectingRestPoppyBodyController(BodyController):
                 self.status = "autonomous body motion is already running"
                 return True
             self.status = "Poppy body is still finishing the previous move"
+            return False
+        if self._ensure_connected() is None:
             return False
         self._autonomy_stop.clear()
         mode = "whole body" if whole_body else "safe upper body"
@@ -134,6 +138,8 @@ class ReconnectingRestPoppyBodyController(BodyController):
         if self._active_thread is not None and self._active_thread.is_alive():
             self.status = "Poppy body is still finishing the previous move"
             return False
+        if self._ensure_connected() is None:
+            return False
         self.status = "Poppy REST body reconnecting to run a joint pose"
         thread = threading.Thread(target=self._play_pose_thread, args=(targets, duration), daemon=True)
         self._active_thread = thread
@@ -148,7 +154,11 @@ class ReconnectingRestPoppyBodyController(BodyController):
         if name == "stop_autonomous_motion":
             return self.stop_autonomy()
         move_path = self.moves_dir / f"{_safe_move_name(name)}.json"
-        if not move_path.exists():
+        controller = self._ensure_connected()
+        if controller is None:
+            return False
+        has_rest_record = controller.has_rest_record(name)
+        if not move_path.exists() and not has_rest_record:
             self.status = f"body move not found: {move_path}"
             return False
         if self._active_thread is not None and self._active_thread.is_alive():
@@ -159,6 +169,22 @@ class ReconnectingRestPoppyBodyController(BodyController):
         self._active_thread = thread
         thread.start()
         return True
+
+    def _ensure_connected(self) -> Optional["RestPoppyBodyController"]:
+        if self._controller is not None:
+            return self._controller
+        if self._connect_thread is not None and self._connect_thread.is_alive():
+            self.status = f"Poppy REST body is still connecting at {self.base_url}"
+            return None
+        try:
+            with self._play_lock:
+                if self._controller is None:
+                    self._connect()
+        except Exception as exc:
+            self.status = f"Poppy REST body unavailable: {exc}"
+            print(f"Iris body: {self.status}")
+            return None
+        return self._controller
 
     def start_connect(self) -> None:
         if self._controller is not None:
@@ -193,7 +219,11 @@ class ReconnectingRestPoppyBodyController(BodyController):
             with self._play_lock:
                 controller = self._controller or self._connect()
                 controller._play_gesture(name, speed_scale)
-                controller.status = f"Poppy REST body connected at {controller.base_url}"
+                if controller._last_motion_verified:
+                    controller.status = f"Poppy REST body connected at {controller.base_url}"
+                else:
+                    controller.status = "Poppy accepted the move, but encoder positions did not change"
+                    print(f"Iris body: {controller.status}")
                 self.status = controller.status
         except Exception as exc:
             self.status = f"Poppy REST body unavailable: {exc}"
@@ -203,8 +233,12 @@ class ReconnectingRestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 controller = self._controller or self._connect()
-                controller.goto(targets.keys(), targets.values(), duration)
-                controller.status = f"Poppy REST body connected at {controller.base_url}"
+                controller._play_pose(targets, duration)
+                if controller._last_motion_verified:
+                    controller.status = f"Poppy REST body connected at {controller.base_url}"
+                else:
+                    controller.status = "Poppy accepted the pose goals, but encoder positions did not change"
+                    print(f"Iris body: {controller.status}")
                 self.status = controller.status
         except Exception as exc:
             self.status = f"Poppy REST body unavailable: {exc}"
@@ -271,10 +305,19 @@ class RestPoppyBodyController(BodyController):
         self._active_thread: Optional[threading.Thread] = None
         self._autonomy_stop = threading.Event()
         self.base_url, self.motor_names = self._resolve_base_url(base_url)
-        self.status = f"Poppy REST body connected at {self.base_url} with {len(self.motor_names)} motors"
+        self.rest_record_names = self._record_names(self.base_url)
+        self.rest_record_aliases = self._record_aliases(self.rest_record_names)
+        self._last_motion_verified = True
+        record_detail = f" and {len(self.rest_record_names)} REST records" if self.rest_record_names else ""
+        self.status = f"Poppy REST body connected at {self.base_url} with {len(self.motor_names)} motors{record_detail}"
 
     def available_moves(self) -> tuple[str, ...]:
-        return available_move_names(self.moves_dir)
+        moves = set(available_move_names(self.moves_dir))
+        moves.update(self.rest_record_aliases.keys())
+        return tuple(sorted(moves))
+
+    def has_rest_record(self, name: str) -> bool:
+        return self._resolve_rest_record(name) is not None
 
     def play_command(self, command: BodyCommand) -> bool:
         if command.name == "autonomous_motion":
@@ -328,7 +371,7 @@ class RestPoppyBodyController(BodyController):
         if name == "stop_autonomous_motion":
             return self.stop_autonomy()
         move_path = self.moves_dir / f"{_safe_move_name(name)}.json"
-        if not move_path.exists():
+        if not move_path.exists() and not self.has_rest_record(name):
             self.status = f"body move not found: {move_path}"
             return False
         if self._active_thread is not None and self._active_thread.is_alive():
@@ -353,7 +396,11 @@ class RestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 self._play_gesture(name, speed_scale)
-                self.status = f"Poppy REST body connected at {self.base_url}"
+                if self._last_motion_verified:
+                    self.status = f"Poppy REST body connected at {self.base_url}"
+                else:
+                    self.status = "Poppy accepted the move, but encoder positions did not change"
+                    print(f"Iris body: {self.status}")
         except Exception as exc:
             self.status = f"Poppy body move failed: {exc}"
             print(f"Iris body: {self.status}")
@@ -361,8 +408,12 @@ class RestPoppyBodyController(BodyController):
     def _play_pose_thread(self, targets: dict[str, float], duration: float) -> None:
         try:
             with self._play_lock:
-                self.goto(targets.keys(), targets.values(), duration)
-                self.status = f"Poppy REST body connected at {self.base_url}"
+                self._play_pose(targets, duration)
+                if self._last_motion_verified:
+                    self.status = f"Poppy REST body connected at {self.base_url}"
+                else:
+                    self.status = "Poppy accepted the pose goals, but encoder positions did not change"
+                    print(f"Iris body: {self.status}")
         except Exception as exc:
             self.status = f"Poppy body pose failed: {exc}"
             print(f"Iris body: {self.status}")
@@ -389,12 +440,25 @@ class RestPoppyBodyController(BodyController):
 
     def _play_gesture(self, name: str, speed_scale: float) -> None:
         safe_name = _safe_move_name(name)
-        move = json.loads((self.moves_dir / f"{safe_name}.json").read_text(encoding="utf-8"))
+        move_path = self.moves_dir / f"{safe_name}.json"
+        record_name = self._resolve_rest_record(name)
+        if record_name is not None:
+            try:
+                self._play_rest_record(record_name, speed_scale)
+                return
+            except Exception as exc:
+                if not move_path.exists():
+                    raise
+                print(f"Iris body: REST record {record_name} failed: {exc}; falling back to JSON move")
+        if not move_path.exists():
+            raise RuntimeError(f"body move not found: {name}")
+        move = json.loads(move_path.read_text(encoding="utf-8"))
         names = [str(item) for item in move.get("names", [])]
         times = [float(item) / max(0.1, min(float(speed_scale or 1.0), 4.0)) for item in move.get("times", [])]
         positions = move.get("positions", [])
         if not names or not times or len(times) != len(positions):
             raise RuntimeError(f"bad move format for {name}")
+        before = self._present_positions(names)
         previous_t = 0.0
         for index, row in enumerate(positions):
             target_t = times[index]
@@ -402,6 +466,47 @@ class RestPoppyBodyController(BodyController):
             self.goto(names, [float(value) for value in row], duration)
             time.sleep(duration)
             previous_t = target_t
+        after = self._present_positions(names)
+        self._last_motion_verified = self._motion_changed(before, after)
+
+    def _play_rest_record(self, record_name: str, speed_scale: float = 1.0) -> None:
+        before = self._present_positions(self.motor_names)
+        encoded_name = urllib.parse.quote(record_name, safe="")
+        path = f"/records/{encoded_name}/play.json"
+        speed = max(0.1, min(float(speed_scale or 1.0), 4.0))
+        self._post(path, {"speed": f"{speed:.3f}"})
+        self._last_motion_verified = self._wait_for_motion_change(before, self.motor_names, 3.0)
+
+    def _resolve_rest_record(self, name: str) -> Optional[str]:
+        safe_name = _safe_move_name(name)
+        candidates = {safe_name}
+        if safe_name.startswith("move_"):
+            candidates.add(safe_name.removeprefix("move_"))
+        elif safe_name:
+            candidates.add(f"move_{safe_name}")
+        for candidate in candidates:
+            record_name = self.rest_record_aliases.get(candidate)
+            if record_name is not None:
+                return record_name
+        return None
+
+    def _wait_for_motion_change(self, before: dict[str, float], names: Iterable[str], timeout_sec: float) -> bool:
+        deadline = time.monotonic() + max(0.1, float(timeout_sec))
+        after: dict[str, float] = {}
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            after = self._present_positions(names)
+            if self._motion_changed(before, after):
+                return True
+        return self._motion_changed(before, after)
+
+    def _play_pose(self, targets: dict[str, float], duration: float) -> None:
+        names = list(targets.keys())
+        before = self._present_positions(names)
+        self.goto(names, targets.values(), duration)
+        time.sleep(max(0.05, float(duration)) + 0.1)
+        after = self._present_positions(names)
+        self._last_motion_verified = self._motion_changed(before, after)
 
     def goto(self, names: Iterable[str], positions_rad: Iterable[float], duration: float) -> None:
         valid_names = []
@@ -430,6 +535,33 @@ class RestPoppyBodyController(BodyController):
             self._post(f"/motors/{name}/registers/compliant/value.json", True, quiet=True)
         self._enabled_motors.clear()
 
+    def _present_positions(self, names: Iterable[str]) -> dict[str, float]:
+        try:
+            payload = self._get_from(self.base_url, "/motors/registers/present_position/list.json")
+        except Exception:
+            return {}
+        raw_values = payload.get("present_position", {}) if isinstance(payload, dict) else {}
+        if not isinstance(raw_values, dict):
+            return {}
+        wanted = set(names)
+        positions: dict[str, float] = {}
+        for name, value in raw_values.items():
+            if name not in wanted:
+                continue
+            try:
+                positions[str(name)] = float(value)
+            except (TypeError, ValueError):
+                continue
+        return positions
+
+    def _motion_changed(self, before: dict[str, float], after: dict[str, float], threshold_deg: float = 2.0) -> bool:
+        if not before or not after:
+            return True
+        common = set(before).intersection(after)
+        if not common:
+            return True
+        return any(abs(after[name] - before[name]) >= threshold_deg for name in common)
+
     def _enable_motor(self, name: str) -> None:
         if name in self._enabled_motors:
             return
@@ -454,10 +586,52 @@ class RestPoppyBodyController(BodyController):
             raise RuntimeError("no motors returned")
         return {str(name) for name in names}
 
+    def _record_names(self, base_url: str) -> set[str]:
+        try:
+            payload = self._get_from(base_url, "/records/list.json")
+        except Exception:
+            return set()
+        names = payload.get("moves", payload.get("records", [])) if isinstance(payload, dict) else []
+        if not isinstance(names, list):
+            return set()
+        return {str(name) for name in names if str(name).strip()}
+
+    def _record_aliases(self, record_names: Iterable[str]) -> dict[str, str]:
+        aliases: dict[str, str] = {}
+        for record_name in sorted(record_names):
+            safe_name = _safe_move_name(record_name)
+            if not safe_name:
+                continue
+            values = {safe_name}
+            if safe_name.startswith("move_"):
+                values.add(safe_name.removeprefix("move_"))
+            else:
+                values.add(f"move_{safe_name}")
+            for alias in values:
+                aliases.setdefault(alias, record_name)
+        return aliases
+
     def _get_from(self, base_url: str, path: str) -> dict:
         request = urllib.request.Request(_join_url(base_url, path), headers={"Accept": "application/json"})
         with urllib.request.urlopen(request, timeout=self.timeout_sec) as response:
             return json.loads(response.read().decode("utf-8"))
+
+    def _request_optional(self, path: str, method: str = "GET", data: bytes | None = None) -> Optional[dict]:
+        request = urllib.request.Request(
+            _join_url(self.base_url, path),
+            data=data,
+            headers={"Accept": "application/json"},
+            method=method,
+        )
+        with urllib.request.urlopen(request, timeout=self.timeout_sec) as response:
+            raw = response.read().decode("utf-8").strip()
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {"response": raw}
+        return parsed if isinstance(parsed, dict) else {"response": parsed}
 
     def _post(self, path: str, payload, quiet: bool = False) -> Optional[dict]:
         data = json.dumps(payload).encode("utf-8")
@@ -504,7 +678,12 @@ def create_body_controller(
     return controller
 
 
-def detect_body_command(text: str, moves_dir: str | Path | None = None, capabilities_file: str | Path | None = None) -> Optional[BodyCommand]:
+def detect_body_command(
+    text: str,
+    moves_dir: str | Path | None = None,
+    capabilities_file: str | Path | None = None,
+    extra_moves: Iterable[str] | None = None,
+) -> Optional[BodyCommand]:
     normalized = _normalize_command_text(text)
     if not normalized:
         return None
@@ -522,11 +701,7 @@ def detect_body_command(text: str, moves_dir: str | Path | None = None, capabili
             duration=0.8 / max(0.2, speed_scale),
         )
 
-    for name, confirmation, emotion, patterns in _COMMAND_PATTERNS:
-        if any(pattern.search(normalized) for pattern in patterns):
-            return BodyCommand(name=name, speed_scale=speed_scale, confirmation=confirmation, emotion=emotion)
-
-    move_name = _match_recorded_move(normalized, moves_dir)
+    move_name = _match_recorded_move(normalized, moves_dir, extra_moves)
     if move_name is not None:
         return BodyCommand(
             name=move_name,
@@ -534,6 +709,10 @@ def detect_body_command(text: str, moves_dir: str | Path | None = None, capabili
             confirmation=f"Playing recorded move {move_name.replace('_', ' ')}.",
             emotion="excited",
         )
+
+    for name, confirmation, emotion, patterns in _COMMAND_PATTERNS:
+        if any(pattern.search(normalized) for pattern in patterns):
+            return BodyCommand(name=name, speed_scale=speed_scale, confirmation=confirmation, emotion=emotion)
 
     pose = _match_body_part_pose(normalized, capabilities_file)
     if pose is not None:
@@ -550,8 +729,15 @@ def detect_body_command(text: str, moves_dir: str | Path | None = None, capabili
 
 
 def _normalize_command_text(text: str) -> str:
-    normalized = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    normalized = re.sub(r"[^\w\s-]", " ", (text or "").lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
     replacements = {
+        "move underscore r arm": "move r arm",
+        "move underscore l arm": "move l arm",
+        "move underscore right arm": "move right arm",
+        "move underscore left arm": "move left arm",
+        "move r m": "move r arm",
+        "move l m": "move l arm",
         "left league": "left leg",
         "right league": "right leg",
         "left lead": "left leg",
@@ -559,6 +745,8 @@ def _normalize_command_text(text: str) -> str:
     }
     for old, new in replacements.items():
         normalized = re.sub(rf"\b{re.escape(old)}\b", new, normalized)
+    normalized = re.sub(r"\bunderscore\b", " ", normalized)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
     return normalized
 
 
@@ -589,8 +777,92 @@ BUILT_IN_GESTURES = (
     "lift_right_arm",
     "lift_left_foot",
     "lift_right_foot",
+    "lift_left_foot_high",
+    "lift_right_foot_high",
+    "kick_left",
+    "kick_right",
+    "clap",
+    "macarena",
+    "celebration",
+    "bow",
+    "big_wave",
+    "robot_disco",
+    "shake_head_no",
+    "look_around",
+    "point_left",
+    "point_right",
+    "point_forward",
+    "point_up",
+    "high_five_left",
+    "high_five_right",
+    "double_high_five",
+    "hug",
+    "shrug",
+    "thinking_pose",
+    "peekaboo",
+    "superhero",
+    "ta_da",
+    "arms_cross",
+    "air_guitar",
+    "drum_roll",
+    "stretch",
+    "sleepy",
+    "wake_up",
+    "hands_on_hips",
+    "boxing",
+    "dab",
+    "heart_pose",
+    "present_left",
+    "present_right",
+    "push_away",
+    "come_here",
+    "calm_down",
     "idle",
 )
+
+
+MOVE_ALIASES: dict[str, tuple[str, ...]] = {
+    "clap": ("clap", "clap hands", "clap your hands", "clamping", "clamp"),
+    "big_wave": ("big wave", "wave big", "wave both hands", "wave both arms"),
+    "macarena": ("macarena", "macarena dance", "macarita", "macarita dance", "makarina", "makarina dance", "macarina", "macarina dance"),
+    "robot_disco": ("robot disco", "disco", "funky dance", "funky move"),
+    "celebration": ("celebrate", "celebration", "victory pose", "victory dance", "impressive move", "show off"),
+    "bow": ("bow", "take a bow"),
+    "lift_left_foot_high": ("lift left foot high", "lift left foot higher", "lift left leg high", "lift left leg higher", "high left foot lift"),
+    "lift_right_foot_high": ("lift right foot high", "lift right foot higher", "lift right leg high", "lift right leg higher", "high right foot lift"),
+    "kick_left": ("kick left", "left kick", "kick with left foot", "kick with left leg"),
+    "kick_right": ("kick", "kick right", "right kick", "kick with right foot", "kick with right leg"),
+    "shake_head_no": ("shake head no", "say no", "no gesture", "shake your head"),
+    "look_around": ("look around", "scan room", "scan the room", "look left and right"),
+    "point_left": ("point left", "point to the left", "show left"),
+    "point_right": ("point right", "point to the right", "show right"),
+    "point_forward": ("point forward", "point ahead", "point at me", "point in front"),
+    "point_up": ("point up", "point upward", "point to the sky"),
+    "high_five_left": ("left high five", "high five left", "give left high five", "high five with left hand", "high five with your left hand", "left hand high five"),
+    "high_five_right": ("high five", "right high five", "high five right", "give right high five", "high five with right hand", "high five with your right hand", "right hand high five"),
+    "double_high_five": ("double high five", "both high five", "two high fives"),
+    "hug": ("hug", "give a hug", "virtual hug"),
+    "shrug": ("shrug", "i do not know", "confused pose", "confused"),
+    "thinking_pose": ("thinking pose", "look thoughtful", "ponder"),
+    "peekaboo": ("peekaboo", "peek a boo", "hide your face"),
+    "superhero": ("superhero", "superhero pose", "hero pose", "power pose"),
+    "ta_da": ("ta da", "tada", "grand reveal", "present yourself"),
+    "arms_cross": ("cross arms", "cross your arms", "fold arms", "fold your arms"),
+    "air_guitar": ("air guitar", "play guitar", "guitar solo"),
+    "drum_roll": ("drum roll", "play drums", "drumming"),
+    "stretch": ("stretch", "stretch arms", "stretch your arms"),
+    "sleepy": ("sleepy", "go to sleep", "sleep pose", "tired"),
+    "wake_up": ("wake up", "wake", "morning stretch"),
+    "hands_on_hips": ("hands on hips", "put hands on hips", "boss pose"),
+    "boxing": ("boxing", "box", "throw punches", "shadow boxing"),
+    "dab": ("dab", "do a dab"),
+    "heart_pose": ("heart", "heart pose", "love", "make a heart"),
+    "present_left": ("present left", "show left side", "display left"),
+    "present_right": ("present right", "show right side", "display right"),
+    "push_away": ("push away", "push forward", "stop gesture", "back up gesture"),
+    "come_here": ("come here", "come closer", "beckon", "call me over"),
+    "calm_down": ("calm down", "settle down", "easy", "slow down gesture"),
+}
 
 _CAPABILITY_CACHE: dict[str, dict[str, Any]] = {}
 
@@ -607,22 +879,37 @@ def available_move_names(moves_dir: str | Path | None = None) -> tuple[str, ...]
     return BUILT_IN_GESTURES
 
 
-def _match_recorded_move(normalized: str, moves_dir: str | Path | None) -> Optional[str]:
-    moves = available_move_names(moves_dir)
+def _match_recorded_move(normalized: str, moves_dir: str | Path | None, extra_moves: Iterable[str] | None = None) -> Optional[str]:
+    moves = _combined_move_names(moves_dir, extra_moves)
     if not moves:
         return None
-    explicit = bool(re.search(r"\b(play|run|perform|do|start)\b", normalized)) or bool(
+    explicit = bool(re.search(r"\b(play|run|perform|do|start|show|give|make|try|please|could|can|clap|kick|lift|raise|wave|dance|bow|salute|cross|fold|point|hug|shrug|stretch|box|boxing|dab|drum|present|push|beckon|calm|sleep|wake|look|shake)\b", normalized)) or bool(
         re.search(r"\b(recorded\s+)?(move|motion|gesture|sequence)\b", normalized)
     )
+    matches: list[tuple[int, int, str]] = []
     for name in sorted(moves, key=len, reverse=True):
         aliases = {name.replace("_", " "), name.replace("-", " "), name}
+        aliases.update(MOVE_ALIASES.get(name, ()))
         for alias in sorted(aliases, key=len, reverse=True):
             alias = re.sub(r"\s+", " ", alias.lower()).strip()
             if not alias:
                 continue
-            if normalized == alias or (explicit and re.search(rf"\b{re.escape(alias)}\b", normalized)):
-                return name
-    return None
+            if normalized == alias:
+                matches.append((1, len(alias), name))
+            elif explicit and re.search(rf"\b{re.escape(alias)}\b", normalized):
+                matches.append((0, len(alias), name))
+    if not matches:
+        return None
+    return max(matches)[2]
+
+
+def _combined_move_names(moves_dir: str | Path | None, extra_moves: Iterable[str] | None = None) -> tuple[str, ...]:
+    moves = set(available_move_names(moves_dir))
+    for name in extra_moves or ():
+        safe_name = _safe_move_name(name)
+        if safe_name:
+            moves.add(safe_name)
+    return tuple(sorted(moves))
 
 
 def _match_direct_joint_pose(normalized: str, capabilities_file: str | Path | None) -> Optional[tuple[str, dict[str, float]]]:
@@ -850,6 +1137,27 @@ _COMMAND_PATTERNS = [
         ],
     ),
     (
+        "clap",
+        "Sure. I will clap my hands.",
+        "excited",
+        [
+            re.compile(r"\bclap\b"),
+            re.compile(r"\bclap\s+(your\s+)?hands\b"),
+            re.compile(r"\bclapping\b"),
+            re.compile(r"\bclamp\b"),
+        ],
+    ),
+    (
+        "big_wave",
+        "Sure. I will do a big wave.",
+        "excited",
+        [
+            re.compile(r"\bbig\s+wave\b"),
+            re.compile(r"\bwave\s+big\b"),
+            re.compile(r"\bwave\s+(both\s+)?(arms|hands)\b"),
+        ],
+    ),
+    (
         "wave",
         "Sure. I will wave.",
         "happy",
@@ -881,6 +1189,51 @@ _COMMAND_PATTERNS = [
         ],
     ),
     (
+        "bow",
+        "Sure. I will take a bow.",
+        "happy",
+        [
+            re.compile(r"\bbow\b"),
+            re.compile(r"\btake\s+a\s+bow\b"),
+        ],
+    ),
+    (
+        "celebration",
+        "Sure. I will do a celebration move.",
+        "excited",
+        [
+            re.compile(r"\bcelebrat(e|ion)\b"),
+            re.compile(r"\bvictory\s+(pose|move|dance)\b"),
+            re.compile(r"\bshow\s+off\b"),
+            re.compile(r"\bimpressive\s+(move|dance|pose)\b"),
+            re.compile(r"\b(do|show|try)\s+(any|another|a|one)\s+(move|motion|gesture)\b"),
+            re.compile(r"\b(do|show|try)\s+something\s+cool\b"),
+            re.compile(r"\b(move|gesture)\s+(you\s+can\s+)?actually\s+do\b"),
+        ],
+    ),
+    (
+        "robot_disco",
+        "Sure. I will do a robot disco move.",
+        "excited",
+        [
+            re.compile(r"\brobot\s+disco\b"),
+            re.compile(r"\bdisco\b"),
+            re.compile(r"\bfunky\s+(dance|move)\b"),
+        ],
+    ),
+    (
+        "macarena",
+        "Sure. I will do a Macarena-style dance.",
+        "excited",
+        [
+            re.compile(r"\bmacarena\b"),
+            re.compile(r"\bmacarita\b"),
+            re.compile(r"\bmakarina\b"),
+            re.compile(r"\bmacarina\b"),
+            re.compile(r"\bmacarena\s+dance\b"),
+        ],
+    ),
+    (
         "dance",
         "Sure. I will do a careful dance.",
         "excited",
@@ -896,7 +1249,7 @@ _COMMAND_PATTERNS = [
         "thinking",
         [
             re.compile(r"\bwalk\s+forward\b"),
-            re.compile(r"\bwalk\b(?!\s+(?:back(?:ward)?|autonomously|automatically|by\s+yourself|on\s+your\s+own)\b)"),
+            re.compile(r"\bwalk\b(?!\s+(?:back(?:wards?)?|autonomously|automatically|by\s+yourself|on\s+your\s+own)\b)"),
             re.compile(r"\btake\s+a\s+step\s+forward\b"),
             re.compile(r"\bmove\s+forward\b"),
         ],
@@ -906,9 +1259,9 @@ _COMMAND_PATTERNS = [
         "Carefully walking backward.",
         "thinking",
         [
-            re.compile(r"\bwalk\s+back(ward)?\b"),
+            re.compile(r"\bwalk\s+back(?:wards?)?\b"),
             re.compile(r"\btake\s+a\s+step\s+back\b"),
-            re.compile(r"\bmove\s+back(ward)?\b"),
+            re.compile(r"\bmove\s+back(?:wards?)?\b"),
         ],
     ),
     (
@@ -963,9 +1316,10 @@ _COMMAND_PATTERNS = [
         "Stopping walking motion.",
         "neutral",
         [
-            re.compile(r"\bstop\s+walking\b"),
-            re.compile(r"\bstop\s+moving\b(?!\s+(?:by\s+yourself|on\s+your\s+own)\b)"),
-            re.compile(r"\bfreeze\b"),
+            re.compile(r"^(please\s+)?((can|could|would)\s+you\s+)?stop\s+(walking|moving)$"),
+            re.compile(r"\b(iris|poppy|robot)\b.*\bstop\s+(walking|moving)\b"),
+            re.compile(r"\bstop\s+(walking|moving)\b.*\b(iris|poppy|robot)\b"),
+            re.compile(r"^(please\s+)?((can|could|would)\s+you\s+)?freeze$"),
         ],
     ),
     (
@@ -1006,6 +1360,7 @@ _COMMAND_PATTERNS = [
         [
             re.compile(r"\blift\s+(your\s+)?both\s+(arms|hands)\b"),
             re.compile(r"\braise\s+(your\s+)?both\s+(arms|hands)\b"),
+            re.compile(r"\bmove\s+(your\s+)?(arms|hands)\b"),
             re.compile(r"\bmove\s+(your\s+)?both\s+(arms|hands)\b"),
             re.compile(r"\bleft\s+(arm|hand)\b.*\bright\s+(arm|hand)\b"),
             re.compile(r"\bright\s+(arm|hand)\b.*\bleft\s+(arm|hand)\b"),
@@ -1042,6 +1397,35 @@ _COMMAND_PATTERNS = [
         ],
     ),
     (
+        "kick_left",
+        "Carefully kicking with my left foot.",
+        "thinking",
+        [
+            re.compile(r"\bkick\s+(with\s+)?(your\s+)?left\s+(foot|leg)\b"),
+            re.compile(r"\bleft\s+(foot|leg)\s+kick\b"),
+        ],
+    ),
+    (
+        "kick_right",
+        "Carefully kicking with my right foot.",
+        "thinking",
+        [
+            re.compile(r"\bkick\s+(with\s+)?(your\s+)?right\s+(foot|leg)\b"),
+            re.compile(r"\bright\s+(foot|leg)\s+kick\b"),
+            re.compile(r"\bkick\b"),
+        ],
+    ),
+    (
+        "lift_left_foot_high",
+        "Carefully lifting my left foot higher.",
+        "thinking",
+        [
+            re.compile(r"\blift\s+(your\s+)?left\s+(foot|leg)\s+(up\s+)?(higher|high)\b"),
+            re.compile(r"\braise\s+(your\s+)?left\s+(foot|leg)\s+(up\s+)?(higher|high)\b"),
+            re.compile(r"\bhigh\s+left\s+(foot|leg)\s+lift\b"),
+        ],
+    ),
+    (
         "lift_left_foot",
         "Carefully lifting my left foot.",
         "thinking",
@@ -1054,6 +1438,16 @@ _COMMAND_PATTERNS = [
             re.compile(r"\bmove\s+(your\s+)?left\s+leg\b"),
             re.compile(r"\bleft\s+foot\b"),
             re.compile(r"\bleft\s+leg\b"),
+        ],
+    ),
+    (
+        "lift_right_foot_high",
+        "Carefully lifting my right foot higher.",
+        "thinking",
+        [
+            re.compile(r"\blift\s+(your\s+)?right\s+(foot|leg)\s+(up\s+)?(higher|high)\b"),
+            re.compile(r"\braise\s+(your\s+)?right\s+(foot|leg)\s+(up\s+)?(higher|high)\b"),
+            re.compile(r"\bhigh\s+right\s+(foot|leg)\s+lift\b"),
         ],
     ),
     (
@@ -1079,7 +1473,7 @@ _COMMAND_PATTERNS = [
             re.compile(r"\bgo\s+idle\b"),
             re.compile(r"\brest\s+position\b"),
             re.compile(r"\brelax\s+(your\s+)?body\b"),
-            re.compile(r"\bstop\s+moving\b"),
+            re.compile(r"^(please\s+)?((can|could|would)\s+you\s+)?be\s+still$"),
             re.compile(r"\bbe\s+still\b"),
         ],
     ),

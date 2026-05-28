@@ -87,17 +87,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     provider: "ollama",
     label: "Ollama",
-    defaultModel: "llama3.2:3b",
+    defaultModel: "qwen2.5:7b",
     needsApiKey: false,
     baseUrl: "http://localhost:11434",
     models: [
+      { value: "qwen2.5:7b", label: "Qwen 2.5 7B", note: "stronger installed local default", vendor: "Alibaba", openWeights: true },
+      { value: "qwen2.5:3b", label: "Qwen 2.5 3B", note: "faster local fallback", vendor: "Alibaba", openWeights: true },
+      { value: "llama3.1:8b", label: "Llama 3.1 8B", note: "strong balanced local reasoning", vendor: "Meta", openWeights: true },
       { value: "llama3.2:3b", label: "Llama 3.2 3B", note: "fast general chat", vendor: "Meta", openWeights: true },
-      { value: "llama3.1:8b", label: "Llama 3.1 8B", note: "balanced reasoning", vendor: "Meta", openWeights: true },
-      { value: "qwen2.5:7b-instruct", label: "Qwen 2.5 7B", note: "strong STEM and coding", vendor: "Alibaba", openWeights: true },
-      { value: "mistral-nemo:latest", label: "Mistral Nemo", note: "broad helpful assistant", vendor: "Mistral", openWeights: true },
-      { value: "gemma2:9b", label: "Gemma 2 9B", note: "clear tutoring tone", vendor: "Google", openWeights: true },
+      { value: "llama3.2:1b", label: "Llama 3.2 1B", note: "quickest local fallback", vendor: "Meta", openWeights: true },
+      { value: "qwen2.5-coder:3b", label: "Qwen Coder 3B", note: "coding-focused local model", vendor: "Alibaba", openWeights: true },
       { value: "phi3:mini", label: "Phi-3 Mini", note: "small CPU-friendly model", vendor: "Microsoft", openWeights: true },
-      { value: "deepseek-r1:8b", label: "DeepSeek R1 8B", note: "compact reasoning", vendor: "DeepSeek", openWeights: true }
+      { value: "moondream:latest", label: "Moondream", note: "local vision-language model", openWeights: true }
     ]
   },
   {

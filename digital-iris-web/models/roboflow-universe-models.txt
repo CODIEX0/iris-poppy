@@ -1,0 +1,11 @@
+# Roboflow Universe model/dataset targets for Iris vision.
+# Pick public Universe projects by searching https://universe.roboflow.com/ or:
+# roboflow universe search "cars traffic road" --type model --limit 5 --json
+# Then set IRIS_ROBOFLOW_MODEL_ID to the chosen project/version, for example workspace-project/3.
+
+# Priority domains for Iris safety and practical reasoning:
+traffic vehicles: cars, trucks, buses, motorcycles, bicycles, road signs, traffic lights
+home objects: cups, plates, phones, laptops, remotes, books, tools, toys
+safety hazards: fire, smoke, knives, scissors, wet floor signs, PPE, hard hats, safety vests
+robot interaction: hands, gestures, faces, people, chairs, tables, doors
+outdoor navigation: stairs, crossings, sidewalks, cones, obstacles

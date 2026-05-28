@@ -3,12 +3,13 @@ import * as cocoSsd from "@tensorflow-models/coco-ssd";
 import "@tensorflow/tfjs";
 
 import type { VisionDetection, VisionMetrics } from "../lib/types";
+import { detectRoboflowVision, fetchRoboflowVisionStatus, type RoboflowVisionFrame } from "../lib/api";
 import { createYoloDetector, type YoloDetector } from "../lib/yolo";
 
 type VisionStatus = "idle" | "loading" | "ready" | "detecting" | "error";
 
 const DEFAULT_METRICS: VisionMetrics = {
-  detector: "YOLO11n ONNX",
+  detector: "YOLOv26 ONNX",
   summary: "Camera idle.",
   lighting: "unknown",
   motion: "unknown",
@@ -17,12 +18,20 @@ const DEFAULT_METRICS: VisionMetrics = {
   frameSize: "0x0"
 };
 
+const ROBOFLOW_INTERVAL_MS = 2600;
+const TRAFFIC_SAFETY_LABELS = new Set(["bicycle", "bus", "car", "forklift", "motorbike", "motorcycle", "scooter", "train", "truck", "van", "vehicle"]);
+const DANGER_SAFETY_LABELS = new Set(["fire", "flame", "smoke", "knife", "scissors", "weapon"]);
+
 export function useCameraVision() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const analysisCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const roboflowCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previousFrameRef = useRef<Uint8Array | null>(null);
   const yoloModelRef = useRef<YoloDetector | null>(null);
   const cocoModelRef = useRef<cocoSsd.ObjectDetection | null>(null);
+  const roboflowEnabledRef = useRef(false);
+  const roboflowCheckedRef = useRef(false);
+  const roboflowLastAtRef = useRef(0);
   const detectorNameRef = useRef(DEFAULT_METRICS.detector);
   const streamRef = useRef<MediaStream | null>(null);
   const intervalRef = useRef<number | null>(null);
@@ -60,6 +69,21 @@ export function useCameraVision() {
     } else {
       return;
     }
+    if (roboflowEnabledRef.current && Date.now() - roboflowLastAtRef.current >= ROBOFLOW_INTERVAL_MS) {
+      const frame = captureRoboflowFrame(video, roboflowCanvasRef);
+      if (frame) {
+        roboflowLastAtRef.current = Date.now();
+        try {
+          const roboflowDetections = await detectRoboflowVision(frame);
+          if (roboflowDetections.length) {
+            nextDetections = mergeDetections(roboflowDetections, nextDetections);
+            detectorNameRef.current = `${detectorNameRef.current} + Roboflow Universe`;
+          }
+        } catch {
+          roboflowEnabledRef.current = false;
+        }
+      }
+    }
     const nextMetrics = analyzeFrame(video, analysisCanvasRef, previousFrameRef, nextDetections, detectorNameRef.current);
     setDetections(nextDetections);
     setMetrics(nextMetrics);
@@ -78,6 +102,15 @@ export function useCameraVision() {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
+      }
+      if (!roboflowCheckedRef.current) {
+        try {
+          const status = await fetchRoboflowVisionStatus();
+          roboflowEnabledRef.current = Boolean(status.configured);
+        } catch {
+          roboflowEnabledRef.current = false;
+        }
+        roboflowCheckedRef.current = true;
       }
       if (!yoloModelRef.current && !cocoModelRef.current) {
         try {
@@ -116,6 +149,7 @@ export function useCameraVision() {
     setDetections([]);
     setMetrics(DEFAULT_METRICS);
     previousFrameRef.current = null;
+    roboflowLastAtRef.current = 0;
   }, []);
 
   useEffect(() => stop, [stop]);
@@ -174,6 +208,7 @@ function analyzeFrame(
 }
 
 function summarizeScene(detections: VisionDetection[], lighting: string, motion: string): string {
+  const safety = safetyCues(detections, motion);
   if (!detections.length) {
     return `No named objects detected, with ${lighting} lighting and ${motion} motion.`;
   }
@@ -187,7 +222,70 @@ function summarizeScene(detections: VisionDetection[], lighting: string, motion:
     .map(([label, count]) => (count === 1 ? label : `${count} ${label}s`));
   const near = detections.filter((item) => item.near).map((item) => item.label);
   const nearText = near.length ? ` Near objects: ${Array.from(new Set(near)).slice(0, 3).join(", ")}.` : "";
-  return `Detected ${labels.join(", ")} with ${lighting} lighting and ${motion} motion.${nearText}`;
+  const safetyText = safety ? ` ${safety}` : "";
+  return `Detected ${labels.join(", ")} with ${lighting} lighting and ${motion} motion.${nearText}${safetyText}`;
+}
+
+function captureRoboflowFrame(video: HTMLVideoElement, canvasRef: MutableRefObject<HTMLCanvasElement | null>): RoboflowVisionFrame | null {
+  const videoWidth = video.videoWidth || 0;
+  const videoHeight = video.videoHeight || 0;
+  if (!videoWidth || !videoHeight) {
+    return null;
+  }
+  const maxWidth = 960;
+  const scale = Math.min(1, maxWidth / videoWidth);
+  const imageWidth = Math.max(1, Math.round(videoWidth * scale));
+  const imageHeight = Math.max(1, Math.round(videoHeight * scale));
+  const canvas = canvasRef.current || document.createElement("canvas");
+  canvasRef.current = canvas;
+  canvas.width = imageWidth;
+  canvas.height = imageHeight;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    return null;
+  }
+  context.drawImage(video, 0, 0, imageWidth, imageHeight);
+  return { image: canvas.toDataURL("image/jpeg", 0.82), imageWidth, imageHeight, videoWidth, videoHeight };
+}
+
+function mergeDetections(primary: VisionDetection[], fallback: VisionDetection[]): VisionDetection[] {
+  const kept: VisionDetection[] = [];
+  for (const item of [...primary, ...fallback].sort((left, right) => right.score - left.score)) {
+    if (kept.some((other) => item.label === other.label && iou(item.bbox, other.bbox) > 0.42)) {
+      continue;
+    }
+    kept.push(item);
+  }
+  return kept.slice(0, 16);
+}
+
+function iou(leftBox: [number, number, number, number], rightBox: [number, number, number, number]) {
+  const [leftX, leftY, leftWidth, leftHeight] = leftBox;
+  const [rightX, rightY, rightWidth, rightHeight] = rightBox;
+  const interLeft = Math.max(leftX, rightX);
+  const interTop = Math.max(leftY, rightY);
+  const interRight = Math.min(leftX + leftWidth, rightX + rightWidth);
+  const interBottom = Math.min(leftY + leftHeight, rightY + rightHeight);
+  const interArea = Math.max(0, interRight - interLeft) * Math.max(0, interBottom - interTop);
+  const unionArea = leftWidth * leftHeight + rightWidth * rightHeight - interArea;
+  return interArea / Math.max(1, unionArea);
+}
+
+function safetyCues(detections: VisionDetection[], motion: string) {
+  const cues = detections.flatMap((item) => {
+    const label = item.label.toLowerCase().replace(/[_-]+/g, " ");
+    const tokens = new Set(label.split(/\s+/));
+    const traffic = [...tokens].some((token) => TRAFFIC_SAFETY_LABELS.has(token)) || TRAFFIC_SAFETY_LABELS.has(label);
+    const danger = [...tokens].some((token) => DANGER_SAFETY_LABELS.has(token)) || DANGER_SAFETY_LABELS.has(label);
+    if (traffic && (item.near || item.area >= 0.1 || item.zone.includes("center"))) {
+      return [`Safety cue: ${label} is prominent at ${item.zone}${motion === "high" ? " with high motion" : ""}; move aside or step back if it is approaching.`];
+    }
+    if (danger && (item.near || item.area >= 0.04)) {
+      return [`Safety cue: ${label} is visible at ${item.zone}; keep distance.`];
+    }
+    return [];
+  });
+  return cues.slice(0, 2).join(" ");
 }
 
 function zoneForBox([left, top, width, height]: [number, number, number, number], videoWidth: number, videoHeight: number) {

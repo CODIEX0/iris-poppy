@@ -65,9 +65,14 @@ desktop face, camera, object recognition, Deepgram voice, and local/online brain
 features running:
 
 ```powershell
-.\.venv\Scripts\iris-desktop.exe --mode auto --camera-backend opencv --object-detection on `
+.\.venv\Scripts\iris-desktop.exe --mode auto --no-fullscreen --camera-backend opencv --object-detection on `
     --body-backend rest --poppy-rest-url http://poppy.local
 ```
+
+When object detection is on, the desktop camera preview opens with bounding
+boxes, labels, confidence scores, detector status, lighting/motion metrics, and
+safety cues. Add `--no-camera-preview` if you want Iris to keep using vision
+without showing the camera window.
 
 To show the face on the robot's own screen, run Iris on the computer that owns
 that screen, or point SDL at that display. For a 7" 800x480 robot touchscreen,
@@ -122,9 +127,17 @@ Test the REST API from your PC before launching Iris:
 ```bash
 curl http://poppy.local:8080/motors/list.json
 curl http://poppy.local:8080/motors/registers/present_position/list.json
+python desktop/scripts/check_poppy_rest.py --url http://poppy.local:8080
+python desktop/scripts/check_poppy_rest.py --url http://poppy.local:8080 --discover
 ```
 
 If `poppy.local` does not resolve, use the robot's IP address instead.
+If the saved IP stopped responding, the `--discover` check also tries common
+Poppy hostnames and local ARP-neighbor IPs on port 8080 without moving the robot.
+Iris follows the upstream pypot REST routes from the Poppy project: motor lists
+come from `/motors/list.json`, multi-joint goals use `/motors/goto.json`,
+recorded moves play through `/records/<move>/play.json` with a speed payload,
+and the robot camera is read from `/sensors/camera/frame.png` when available.
 
 Set up Iris on the PC:
 
@@ -247,7 +260,7 @@ Run Iris with face, camera, mic, speaker, Deepgram, and named object detection:
 ```bash
 cd ~/Iris
 source .venv/bin/activate
-iris-desktop --mode auto --camera-backend auto --object-detection on --fullscreen
+iris-desktop --mode auto --camera-backend auto --object-detection on --no-fullscreen
 ```
 
 Run fully offline, using local open-source speech and vision tools:
@@ -255,7 +268,7 @@ Run fully offline, using local open-source speech and vision tools:
 ```bash
 cd ~/Iris
 source .venv/bin/activate
-iris-desktop --mode offline --camera-backend auto --object-detection on --fullscreen
+iris-desktop --mode offline --camera-backend auto --object-detection on --no-fullscreen
 ```
 
 Say or type prompts such as:
@@ -431,14 +444,16 @@ require Ubuntu, ROS 2, or colcon.
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\desktop\scripts\setup_windows.ps1
 
-# Offline: Vosk STT + Piper/pyttsx3 TTS + Ollama Llama brain + AI vision.
-ollama pull llama3.2:1b
-ollama pull moondream
-.\.venv\Scripts\iris-desktop.exe --mode offline --vision-ai ollama
+# Offline voice/body mode while the desktop camera is blocked by IT policy.
+ollama pull qwen2.5:3b
+.\.venv\Scripts\iris-desktop.exe --mode offline --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0 --tts-backend pyttsx3 --offline-llm ollama --ollama-model qwen2.5:3b --ollama-timeout 90 --ollama-num-predict 64
+
+# More natural offline voice, still with the camera disabled.
+.\.venv\Scripts\iris-desktop.exe --mode offline --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0 --tts-backend piper --offline-llm ollama --ollama-model qwen2.5:3b --ollama-timeout 90 --ollama-num-predict 64
 
 # Online when internet is available: Deepgram Voice Agent API.
 $env:DEEPGRAM_API_KEY="your-deepgram-key"
-.\.venv\Scripts\iris-desktop.exe --mode auto
+.\.venv\Scripts\iris-desktop.exe --mode auto --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0
 ```
 
 ### Raspberry Pi Desktop OS
@@ -447,28 +462,44 @@ $env:DEEPGRAM_API_KEY="your-deepgram-key"
 bash desktop/scripts/setup_raspberry_pi_os.sh
 source .venv/bin/activate
 
-# Offline: Vosk STT + Piper/pyttsx3 TTS + Ollama Llama brain + AI vision.
-ollama pull llama3.2:1b
-ollama pull moondream
-iris-desktop --mode offline --vision-ai ollama
+# Offline voice/body mode while the desktop camera is blocked by IT policy.
+ollama pull qwen2.5:3b
+iris-desktop --mode offline --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0 --tts-backend pyttsx3 --offline-llm ollama --ollama-model qwen2.5:3b --ollama-timeout 90 --ollama-num-predict 64
+
+# More natural offline voice, still with the camera disabled.
+iris-desktop --mode offline --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0 --tts-backend piper --offline-llm ollama --ollama-model qwen2.5:3b --ollama-timeout 90 --ollama-num-predict 64
 
 # Online when internet is available: Deepgram Voice Agent API.
 export DEEPGRAM_API_KEY=your-deepgram-key
-iris-desktop --mode auto
+iris-desktop --mode auto --no-fullscreen --no-camera --object-detection off --vision-ai off --stt-gain 2.0
 ```
 
 `--mode auto` uses Deepgram Agent only when `DEEPGRAM_API_KEY` is set and
-`agent.deepgram.com` is reachable. Otherwise Iris falls back to local,
+the Deepgram WebSocket TLS preflight succeeds. The desktop runtime also reads
+`.env` and `.env.local` from the workspace, `desktop`, and `digital-iris-web`
+folders, so a key already stored for Digital Iris web can be reused without
+printing it. If Deepgram is blocked by a network TLS policy, Iris falls back to local,
 open-source resources: Vosk for STT, Piper or pyttsx3 for TTS, OpenCV for
-face tracking, Pygame for the face, Moondream for AI vision, and Llama 3.2
+face tracking, Pygame for the face, Moondream for AI vision, and Qwen 2.5
 through Ollama for local logical reasoning if the models are installed. The
-default local brain is `llama3.2:1b` because it runs on smaller machines; use
-`--ollama-model llama3.2:3b` on hardware with enough RAM.
+default local desktop brain is `qwen2.5:3b` because it is the smoothest reliable
+Qwen model already installed on this PC. Use `--ollama-model qwen2.5:7b` when
+you want stronger reasoning and can tolerate slower responses.
 The downloaded desktop models live under `~/.iris/models` by default.
+Deepgram `nova-3` and `aura-2-thalia-en` are hosted Deepgram models, so they
+cannot be downloaded for offline use. The desktop downloader installs the local
+fallback instead: Vosk `vosk-model-en-us-0.22` for listening and Piper
+`en_US-amy-medium` for speaking. The downloader also tries Piper
+`en_US-lessac-high`, but corporate TLS policy may block Hugging Face downloads.
+For the fastest local female voice on Windows, use `--tts-backend pyttsx3`; Iris
+will select Microsoft Zira when it is installed. For a more natural offline voice,
+use `--tts-backend piper`. The desktop camera is disabled by default for now;
+pass `--camera` when it is unblocked.
 
-Offline speech recognition works best with the larger local Vosk model
-`vosk-model-en-us-0.22-lgraph`, which the desktop model downloader installs by
-default. If Iris hears nonsense, first check that Windows is giving her the right
+Offline speech recognition works best with the full local Vosk model
+`vosk-model-en-us-0.22`, which the desktop model downloader installs by default.
+Iris falls back to `vosk-model-en-us-0.22-lgraph` and then the small model if the
+full model is missing. If Iris hears nonsense, first check that Windows is giving her the right
 microphone and enough signal:
 
 ```powershell
@@ -488,8 +519,8 @@ Good speech levels are usually around -30 dBFS to -12 dBFS RMS without clipping.
 If the peak stays near zero, choose a different `--mic-device` or move closer to
 the microphone. If it clips, lower `--stt-gain` or the Windows input volume.
 
-The desktop face opens fullscreen by default so Iris fills the robot or PC
-display. Use `--no-fullscreen` when you want a normal window.
+The desktop face opens in a normal window by default. Use `--fullscreen` only
+when you intentionally want kiosk mode on the robot screen.
 
 The desktop Ollama URL defaults to `http://127.0.0.1:11434` so Windows uses the
 same local server as the Ollama CLI. Override it with `IRIS_OLLAMA_URL`,
@@ -501,6 +532,9 @@ https://github.com/chuanqi305/MobileNet-SSD and load it with OpenCV DNN. That
 fast detector is useful for common objects and face tracking, but it only knows
 VOC classes such as person, bottle, chair, car, bicycle, bus, cat, dog, sofa,
 train, and TV monitor.
+Because this camera/model combination has produced repeated false bicycle labels,
+Iris suppresses `bicycle` detections by default in desktop, web, and ROS vision.
+Set `IRIS_OBJECT_ALLOW_BICYCLES=1` when you specifically need bicycle detection.
 
 For open-vocabulary visual understanding, Iris can also use a free local Ollama
 vision-language model. Install Ollama, then pull the lightweight Moondream model:
@@ -592,14 +626,18 @@ iris-desktop --mode offline --stt-backend keyboard
 iris-desktop --list-mics
 python desktop/scripts/check_microphone.py --seconds 5 --gain 2.0
 iris-desktop --mode offline --tts-backend pyttsx3
-iris-desktop --mode offline --offline-llm ollama --ollama-model llama3.2:1b --vision-ai ollama
+iris-desktop --mode offline --offline-llm ollama --ollama-model qwen2.5:3b --ollama-timeout 90 --ollama-num-predict 64 --vision-ai off
 iris-desktop --mode offline --stt-gain 2.0 --stt-show-partials --stt-levels 2
-iris-desktop --mode auto --fullscreen
 iris-desktop --mode auto --no-fullscreen
+iris-desktop --mode auto --fullscreen              # Kiosk mode only
 iris-desktop --mode auto --camera-backend opencv     # Windows/USB webcam
 iris-desktop --mode auto --camera-backend picamera2  # Raspberry Pi Camera Module
-iris-desktop --mode auto --object-detection on       # Require MobileNet SSD object names
-iris-desktop --mode auto --object-confidence 0.35    # More sensitive object naming
+iris-desktop --mode auto --object-detection on       # Show labeled YOLO/Roboflow object names
+iris-desktop --mode auto --object-confidence 0.65    # Stricter object labels, fewer false positives
+iris-desktop --mode auto --object-ignore-labels bicycle  # Suppress a repeated false label in this room
+iris-desktop --mode auto --object-confidence 0.70 --object-ignore-labels bicycle
+iris-desktop --mode auto --no-camera-preview         # Hide the labeled camera window
+iris-desktop --mode auto --camera-preview-width 1280 --camera-preview-height 720
 iris-desktop --mode auto --vision-ai ollama --vision-ai-model moondream:latest
 iris-desktop --mode auto --deepgram-think-provider open_ai --deepgram-think-model gpt-4o-mini
 ```
@@ -822,10 +860,18 @@ For REST-backed Poppy hardware, Iris uses the documented pypot endpoints:
 - `download_models.sh` installs a small Vosk English model, the Piper
     `en_US-amy-medium` voice, and a Piper executable when one is available
     for the Pi architecture.
-- For desktop local AI, install Ollama and run `ollama pull llama3.2:1b` for
-    offline reasoning plus `ollama pull moondream` for open-vocabulary AI
-    vision. Larger vision models such as LLaVA can be used with
+- For desktop local AI, install Ollama and run `ollama pull qwen2.5:3b` for
+    smooth offline reasoning, with `ollama pull qwen2.5:7b` as the stronger but
+    slower option. Use `ollama pull moondream` for open-vocabulary AI vision.
+    Larger vision models such as LLaVA can be used with
     `--vision-ai-model`, but they need more RAM.
+- For broad object detection, `download_desktop_models.py` and
+    `download_models.sh` now install Ultralytics `yolo26l.onnx` first, then Iris
+    falls back to smaller YOLO/MobileNet models if needed. Optional Roboflow
+    Universe hosted models can be enabled with `IRIS_ROBOFLOW_MODEL_ID` and
+    `IRIS_ROBOFLOW_API_KEY`.
+- To download a Roboflow Universe dataset export for training experiments, use
+    `python desktop/scripts/download_roboflow_dataset.py --workspace <workspace> --project <project> --version <version> --format yolov8`.
 - `check_pi.sh` verifies ROS 2, colcon, I2C, user groups, camera, audio,
     Dynamixel serial adapters, models, and key Python imports before you
     trust the robot on hardware.

@@ -77,6 +77,17 @@ export function VisionPanel({ videoRef, enabled, status, error, detections, metr
       </div>
       <div className="video-frame">
         <video ref={videoRef} muted playsInline />
+        <div className="vision-overlay" aria-hidden="true">
+          {detections.slice(0, 10).map((item) => (
+            <div className={`vision-box ${item.near ? "near" : ""}`} style={overlayBoxStyle(item, metrics.frameSize)} key={`box-${item.id}`}>
+              <span>{item.near ? "near " : ""}{item.label} {Math.round(item.score * 100)}%</span>
+            </div>
+          ))}
+          <div className="vision-hud">
+            <strong>{metrics.detector}</strong>
+            <span>{status} | {detections.length} objects | {metrics.lighting} light | {metrics.motion} motion</span>
+          </div>
+        </div>
         <span className={`status-dot ${enabled ? "on" : ""}`} />
       </div>
       <div className="vision-meta">
@@ -101,6 +112,22 @@ export function VisionPanel({ videoRef, enabled, status, error, detections, metr
       </div>
     </section>
   );
+}
+
+function overlayBoxStyle(item: VisionDetection, frameSize: string) {
+  const [frameWidth, frameHeight] = frameSize.split("x").map((value) => Number(value));
+  const width = Number.isFinite(frameWidth) && frameWidth > 0 ? frameWidth : 1;
+  const height = Number.isFinite(frameHeight) && frameHeight > 0 ? frameHeight : 1;
+  const left = 100 - ((item.bbox[0] + item.bbox[2]) / width) * 100;
+  const top = (item.bbox[1] / height) * 100;
+  const boxWidth = (item.bbox[2] / width) * 100;
+  const boxHeight = (item.bbox[3] / height) * 100;
+  return {
+    left: `${Math.max(0, Math.min(100, left))}%`,
+    top: `${Math.max(0, Math.min(100, top))}%`,
+    width: `${Math.max(1, Math.min(100, boxWidth))}%`,
+    height: `${Math.max(1, Math.min(100, boxHeight))}%`
+  };
 }
 
 type ControlDockProps = {

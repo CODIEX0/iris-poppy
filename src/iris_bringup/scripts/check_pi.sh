@@ -91,10 +91,12 @@ else
   warn "Piper executable or voice missing under $MODEL_DIR; TTS will fall back to pyttsx3/console"
 fi
 
-if [ -f "$OBJECT_DIR/MobileNetSSD_deploy.prototxt" ] && [ -f "$OBJECT_DIR/MobileNetSSD_deploy.caffemodel" ]; then
+if [ -f "$OBJECT_DIR/yolo26l.onnx" ] || [ -f "$OBJECT_DIR/yolo26s.onnx" ] || [ -f "$OBJECT_DIR/yolo26n.onnx" ] || [ -f "$OBJECT_DIR/yolo11n.onnx" ]; then
+  info "YOLO ONNX object recognition model installed"
+elif [ -f "$OBJECT_DIR/MobileNetSSD_deploy.prototxt" ] && [ -f "$OBJECT_DIR/MobileNetSSD_deploy.caffemodel" ]; then
   info "MobileNet SSD object recognition model installed"
 else
-  warn "MobileNet SSD object model missing under $OBJECT_DIR; run download_models.sh"
+  warn "YOLO/MobileNet object model missing under $OBJECT_DIR; run download_models.sh"
 fi
 
 python3 - <<'PY' || fail "Python runtime import check failed"

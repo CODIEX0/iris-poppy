@@ -218,30 +218,52 @@ class SpeechOutput:
         audio_player: str = "auto",
         pyttsx3_rate: int = 165,
         pyttsx3_volume: float = 1.0,
+        kokoro_model: Path | None = None,
+        kokoro_voices: Path | None = None,
+        kokoro_voice: str = "af_bella",
+        kokoro_speed: float = 1.0,
     ) -> None:
         self.backend = backend
         self.piper_executable = piper_executable.expanduser()
         self.piper_voice = piper_voice.expanduser()
+        self.kokoro_model = kokoro_model.expanduser() if kokoro_model is not None else Path()
+        self.kokoro_voices = kokoro_voices.expanduser() if kokoro_voices is not None else Path()
+        self.kokoro_voice = kokoro_voice or "af_bella"
+        self.kokoro_speed = max(0.5, min(2.0, float(kokoro_speed or 1.0)))
         self.audio_player = audio_player
         self.pyttsx3_rate = pyttsx3_rate
         self.pyttsx3_volume = max(0.0, min(1.0, pyttsx3_volume))
+        self._kokoro_engine = None
         self._pyttsx3_engine = None
         self._lock = threading.Lock()
         self.backend = self._choose_backend(backend)
 
     def _choose_backend(self, requested: str) -> str:
         requested = (requested or "auto").lower()
+        if requested == "kokoro" and self._kokoro_ready():
+            return "kokoro"
         if requested == "piper" and self._piper_ready():
             return "piper"
         if requested == "pyttsx3" and self._pyttsx3_ready():
             return "pyttsx3"
         if requested == "console":
             return "console"
+        if self._kokoro_ready():
+            return "kokoro"
         if self._piper_ready():
             return "piper"
         if self._pyttsx3_ready():
             return "pyttsx3"
         return "console"
+
+    def _kokoro_ready(self) -> bool:
+        if not self.kokoro_model.exists() or not self.kokoro_voices.exists():
+            return False
+        try:
+            import kokoro_onnx  # noqa: F401
+        except Exception:
+            return False
+        return True
 
     def _piper_ready(self) -> bool:
         executable = self._resolve_piper_executable()
@@ -282,11 +304,46 @@ class SpeechOutput:
         if not text:
             return 0.0
         with self._lock:
+            if self.backend == "kokoro":
+                return self._speak_kokoro(text, on_viseme)
             if self.backend == "piper":
                 return self._speak_piper(text, on_viseme)
             if self.backend == "pyttsx3":
                 return self._speak_pyttsx3(text, on_viseme)
             return self._speak_console(text, emotion, on_viseme)
+
+    def _speak_kokoro(self, text: str, on_viseme: Optional[VisemeCallback]) -> float:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            wav_path = tmp.name
+        try:
+            engine = self._get_kokoro_engine()
+            samples, sample_rate = engine.create(text, voice=self.kokoro_voice, speed=self.kokoro_speed)
+            _write_float_wav(wav_path, samples, sample_rate)
+            duration = _wav_duration(wav_path) or estimate_duration(text)
+            thread = _start_viseme_thread(text, duration, on_viseme)
+            _play_wav(wav_path, duration, self.audio_player)
+            thread.join(timeout=0.2)
+            _rest(on_viseme)
+            return duration
+        except Exception as exc:
+            print(f"Kokoro TTS unavailable: {exc}")
+            if self._piper_ready():
+                return self._speak_piper(text, on_viseme)
+            if self._pyttsx3_ready():
+                return self._speak_pyttsx3(text, on_viseme)
+            return self._speak_console(text, "neutral", on_viseme)
+        finally:
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
+    def _get_kokoro_engine(self):
+        if self._kokoro_engine is None:
+            from kokoro_onnx import Kokoro
+
+            self._kokoro_engine = Kokoro(str(self.kokoro_model), str(self.kokoro_voices))
+        return self._kokoro_engine
 
     def _speak_piper(self, text: str, on_viseme: Optional[VisemeCallback]) -> float:
         executable = self._resolve_piper_executable()

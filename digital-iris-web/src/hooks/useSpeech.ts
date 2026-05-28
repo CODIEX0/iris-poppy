@@ -18,7 +18,7 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 };
 
-export function useSpeech(onTranscript: (text: string) => void) {
+export function useSpeech(onTranscript: (text: string) => void, deepgramEnabled = false) {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const microphoneStreamRef = useRef<MediaStream | null>(null);
@@ -118,12 +118,12 @@ export function useSpeech(onTranscript: (text: string) => void) {
     if (listening) {
       return;
     }
-    if (mediaRecorderSupported) {
+    if (deepgramEnabled && mediaRecorderSupported) {
       void startDeepgramListening();
       return;
     }
     startBrowserListening();
-  }, [listening, mediaRecorderSupported, startBrowserListening, startDeepgramListening]);
+  }, [deepgramEnabled, listening, mediaRecorderSupported, startBrowserListening, startDeepgramListening]);
 
   useEffect(
     () => () => {

@@ -8,7 +8,7 @@
     "r_shoulder_x",
     "r_arm_z",
     "r_elbow_y",
-    "bust_z",
+    "abs_z",
     "head_z"
   ],
   "times": [0.0, 0.45, 0.9, 1.35, 1.8, 2.25, 2.7, 3.2],

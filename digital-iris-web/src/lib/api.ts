@@ -10,12 +10,51 @@ type AskIrisInput = {
   providerSettings: ProviderSettings;
 };
 
+export type RoboflowVisionFrame = {
+  image: string;
+  imageWidth: number;
+  imageHeight: number;
+  videoWidth: number;
+  videoHeight: number;
+};
+
+export type RoboflowVisionStatus = {
+  configured: boolean;
+  provider: "roboflow";
+  modelId: string;
+  detail: string;
+};
+
 export async function fetchHealth(): Promise<BrainHealth> {
   const response = await fetch("/api/health");
   if (!response.ok) {
     throw new Error(`Health check failed: ${response.status}`);
   }
   return response.json() as Promise<BrainHealth>;
+}
+
+export async function fetchRoboflowVisionStatus(): Promise<RoboflowVisionStatus> {
+  const response = await fetch("/api/vision/roboflow/status");
+  if (!response.ok) {
+    throw new Error(`Roboflow vision status failed: ${response.status}`);
+  }
+  return response.json() as Promise<RoboflowVisionStatus>;
+}
+
+export async function detectRoboflowVision(frame: RoboflowVisionFrame): Promise<VisionDetection[]> {
+  const response = await fetch("/api/vision/roboflow", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(frame)
+  });
+  if (response.status === 503) {
+    return [];
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof data.text === "string" ? data.text : `Roboflow vision returned HTTP ${response.status}`);
+  }
+  return Array.isArray(data.detections) ? (data.detections as VisionDetection[]) : [];
 }
 
 export async function askIris(input: AskIrisInput): Promise<BrainReply> {

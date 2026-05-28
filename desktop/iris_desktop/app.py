@@ -6,9 +6,11 @@ import os
 import random
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
+import urllib.parse
 from collections import deque
 from pathlib import Path
 
@@ -31,7 +33,10 @@ PROMPT = (
     "context as sensor evidence, not as a script. Reason from it when the user "
     "asks what you see, asks what something is, or asks for advice about something "
     "visible. Prefer the AI visual description over fixed MobileNet labels when "
-    "they conflict, but say when you are unsure. Do not claim to identify who "
+    "they conflict, but say when you are unsure. If current camera context reports "
+    "faces, bodies, or people above zero, do not say that no people are visible. "
+    "Never invent visible objects: if an object is not in the current named detections or AI visual description, say you do not see it clearly. "
+    "If detectors disagree or confidence is weak, say you are unsure instead of guessing. Do not claim to identify who "
     "someone is. You can "
     "control a Poppy humanoid body when Iris is connected to the robot through ROS "
     "or the Poppy REST API. When running on this PC, explain that this is face, "
@@ -68,7 +73,7 @@ def load_env_files() -> None:
         executable_dir = Path(sys.executable).resolve().parent
         roots.extend([executable_dir, executable_dir.parent])
     source_root = Path(__file__).resolve().parents[2]
-    roots.extend([source_root, source_root / "desktop"])
+    roots.extend([source_root, source_root / "desktop", source_root / "digital-iris-web"])
 
     seen: set[Path] = set()
     for root in roots:
@@ -111,18 +116,33 @@ def main(argv: list[str] | None = None) -> int:
         args.body_release_on_close,
     )
     print(f"Body bridge: {body.status}")
+    camera_backend = resolve_camera_backend(args)
+    camera_url = resolve_camera_url(args)
     face = FaceWindow(args.width, args.height, args.fullscreen, args.face_display, args.face_video_driver, args.hide_cursor)
     camera = CameraTracker(
         args.camera_index,
         args.camera_width,
         args.camera_height,
         args.no_camera,
-        args.camera_backend,
+        camera_backend,
+        camera_url=camera_url,
+        camera_timeout=resolve_camera_timeout(args),
+        camera_flip=resolve_camera_flip(args),
+        camera_preview=resolve_camera_preview(args),
+        camera_preview_width=args.camera_preview_width,
+        camera_preview_height=args.camera_preview_height,
         detection_interval=args.camera_detection_interval,
         object_detection_interval=args.object_detection_interval,
         object_detection=args.object_detection,
         object_model_dir=args.object_model_dir,
+        yolo_model_file=args.yolo_model_file,
+        roboflow_model_id=args.roboflow_model_id,
+        roboflow_api_key=args.roboflow_api_key,
+        roboflow_api_url=args.roboflow_api_url,
+        roboflow_timeout=args.roboflow_timeout,
+        roboflow_interval=args.roboflow_interval,
         object_confidence=args.object_confidence,
+        object_ignore_labels=args.object_ignore_labels,
         hand_detection=args.hand_detection,
         vision_ai=args.vision_ai,
         vision_ai_model=args.vision_ai_model,
@@ -153,46 +173,71 @@ def build_parser() -> argparse.ArgumentParser:
     default_capabilities_file = default_moves_dir.parent / "config" / "body_capabilities.json"
     default_ollama_url = os.getenv("IRIS_OLLAMA_URL", os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"))
     default_vosk_model = _default_vosk_model(model_dir)
+    default_no_camera = os.getenv("IRIS_NO_CAMERA", os.getenv("IRIS_DESKTOP_NO_CAMERA", "1")).strip().lower() not in {"0", "false", "no", "off"}
     piper_name = "piper.exe" if sys.platform == "win32" else "piper"
+    default_kokoro_model = _default_kokoro_model(model_dir)
+    default_kokoro_voices = _default_kokoro_voices(model_dir)
     parser = argparse.ArgumentParser(description="Run Iris voice, mic, camera, and face without ROS.")
     parser.add_argument("--mode", choices=["auto", "online", "offline"], default=os.getenv("IRIS_DESKTOP_MODE", "auto"))
     parser.add_argument("--model-dir", default=str(model_dir))
     parser.add_argument("--width", type=int, default=int(os.getenv("IRIS_FACE_WIDTH", "800")))
     parser.add_argument("--height", type=int, default=int(os.getenv("IRIS_FACE_HEIGHT", "480")))
-    parser.add_argument("--fullscreen", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_FULLSCREEN", "1") != "0")
+    parser.add_argument("--fullscreen", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_FULLSCREEN", "0") != "0")
     parser.add_argument("--face-display", default=os.getenv("IRIS_FACE_DISPLAY", ""))
     parser.add_argument("--face-video-driver", default=os.getenv("IRIS_FACE_VIDEO_DRIVER", ""))
     parser.add_argument("--hide-cursor", action="store_true", default=os.getenv("IRIS_HIDE_CURSOR", "0") == "1")
     parser.add_argument("--camera-index", type=int, default=0)
-    parser.add_argument("--camera-width", type=int, default=int(os.getenv("IRIS_CAMERA_WIDTH", "424")))
-    parser.add_argument("--camera-height", type=int, default=int(os.getenv("IRIS_CAMERA_HEIGHT", "320")))
-    parser.add_argument("--camera-backend", choices=["auto", "opencv", "picamera2"], default=os.getenv("IRIS_CAMERA_BACKEND", "auto"))
+    parser.add_argument("--camera-width", type=int, default=int(os.getenv("IRIS_CAMERA_WIDTH", "640")))
+    parser.add_argument("--camera-height", type=int, default=int(os.getenv("IRIS_CAMERA_HEIGHT", "480")))
+    parser.add_argument("--camera-backend", choices=["auto", "opencv", "picamera2", "poppy-rest", "http"], default=os.getenv("IRIS_CAMERA_BACKEND", "auto"))
+    parser.add_argument("--camera-url", default=os.getenv("IRIS_CAMERA_URL", ""), help="HTTP camera URL or Poppy REST base URL used by the poppy-rest/http camera backends.")
+    parser.add_argument("--camera-timeout", type=float, default=float(os.getenv("IRIS_CAMERA_TIMEOUT", "2.0")))
+    parser.add_argument("--camera-flip", choices=["auto", "none", "horizontal", "vertical", "rotate-180", "both"], default=os.getenv("IRIS_CAMERA_FLIP", "auto"))
+    parser.add_argument("--camera-preview", choices=["auto", "on", "off"], default=os.getenv("IRIS_CAMERA_PREVIEW", "auto"))
+    parser.add_argument("--show-camera-preview", dest="camera_preview", action="store_const", const="on")
+    parser.add_argument("--no-camera-preview", dest="camera_preview", action="store_const", const="off")
+    parser.add_argument("--camera-preview-width", type=int, default=int(os.getenv("IRIS_CAMERA_PREVIEW_WIDTH", "960")))
+    parser.add_argument("--camera-preview-height", type=int, default=int(os.getenv("IRIS_CAMERA_PREVIEW_HEIGHT", "720")))
     parser.add_argument("--vision-threaded", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_VISION_THREADED", "1") != "0")
     parser.add_argument("--vision-hz", type=float, default=float(os.getenv("IRIS_VISION_HZ", "5.0")))
     parser.add_argument("--camera-detection-interval", type=float, default=float(os.getenv("IRIS_CAMERA_DETECTION_INTERVAL", "0.12")))
     parser.add_argument("--object-detection", choices=["auto", "on", "off"], default=os.getenv("IRIS_OBJECT_DETECTION", "on"))
     parser.add_argument("--object-detection-interval", type=float, default=float(os.getenv("IRIS_OBJECT_DETECTION_INTERVAL", "0.75")))
     parser.add_argument("--object-model-dir", default=os.getenv("IRIS_OBJECT_MODEL_DIR", str(model_dir / "object_detection")))
-    parser.add_argument("--object-confidence", type=float, default=float(os.getenv("IRIS_OBJECT_CONFIDENCE", "0.35")))
+    parser.add_argument("--yolo-model-file", default=os.getenv("IRIS_YOLO_MODEL_FILE", ""), help="Preferred YOLO ONNX file path or filename under the object model directory.")
+    parser.add_argument("--roboflow-model-id", default=os.getenv("IRIS_ROBOFLOW_MODEL_ID", ""), help="Roboflow Universe hosted model id, for example workspace-project/3.")
+    parser.add_argument("--roboflow-api-key", default=os.getenv("IRIS_ROBOFLOW_API_KEY", os.getenv("ROBOFLOW_API_KEY", "")))
+    parser.add_argument("--roboflow-api-url", default=os.getenv("IRIS_ROBOFLOW_API_URL", "https://serverless.roboflow.com"))
+    parser.add_argument("--roboflow-timeout", type=float, default=float(os.getenv("IRIS_ROBOFLOW_TIMEOUT", "8.0")))
+    parser.add_argument("--roboflow-interval", type=float, default=float(os.getenv("IRIS_ROBOFLOW_INTERVAL", "3.0")))
+    parser.add_argument("--object-confidence", type=float, default=float(os.getenv("IRIS_OBJECT_CONFIDENCE", "0.55")))
+    parser.add_argument("--object-ignore-labels", default=os.getenv("IRIS_OBJECT_IGNORE_LABELS", ""), help="Comma-separated object labels to suppress. Bicycle is suppressed by default; set IRIS_OBJECT_ALLOW_BICYCLES=1 to allow it.")
     parser.add_argument("--hand-detection", choices=["auto", "on", "off"], default=os.getenv("IRIS_HAND_DETECTION", "off"))
     parser.add_argument("--vision-ai", choices=["auto", "ollama", "on", "off"], default=os.getenv("IRIS_VISION_AI", "auto"))
     parser.add_argument("--vision-ai-model", default=os.getenv("IRIS_VISION_AI_MODEL", "moondream:latest"))
     parser.add_argument("--vision-ai-url", default=os.getenv("IRIS_VISION_AI_URL", default_ollama_url))
     parser.add_argument("--vision-ai-timeout", type=float, default=float(os.getenv("IRIS_VISION_AI_TIMEOUT", "18.0")))
     parser.add_argument("--vision-ai-interval", type=float, default=float(os.getenv("IRIS_VISION_AI_INTERVAL", "3.5")))
-    parser.add_argument("--no-camera", action="store_true")
+    camera_group = parser.add_mutually_exclusive_group()
+    camera_group.add_argument("--camera", dest="no_camera", action="store_false", help="Enable the desktop camera even when IRIS_NO_CAMERA is set.")
+    camera_group.add_argument("--no-camera", dest="no_camera", action="store_true", help="Disable desktop camera capture and vision processing.")
+    parser.set_defaults(no_camera=default_no_camera)
     parser.add_argument("--stt-backend", choices=["auto", "vosk", "keyboard"], default="auto")
     parser.add_argument("--list-mics", action="store_true", help="List microphone input devices and exit.")
     parser.add_argument("--mic-device", default=os.getenv("IRIS_MIC_DEVICE", ""))
     parser.add_argument("--stt-sample-rate", type=int, default=int(os.getenv("IRIS_STT_SAMPLE_RATE", "16000")))
     parser.add_argument("--stt-block-size", type=int, default=int(os.getenv("IRIS_STT_BLOCK_SIZE", "4000")))
-    parser.add_argument("--stt-gain", type=float, default=float(os.getenv("IRIS_STT_GAIN", "1.0")))
+    parser.add_argument("--stt-gain", type=float, default=float(os.getenv("IRIS_STT_GAIN", "2.0")))
     parser.add_argument("--stt-show-partials", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_STT_SHOW_PARTIALS", "0") == "1")
     parser.add_argument("--stt-levels", type=float, default=float(os.getenv("IRIS_STT_LEVELS", "0")), help="Print microphone level every N seconds; 0 disables reports.")
-    parser.add_argument("--tts-backend", choices=["auto", "piper", "pyttsx3", "console"], default="auto")
+    parser.add_argument("--tts-backend", choices=["auto", "kokoro", "piper", "pyttsx3", "console"], default=os.getenv("IRIS_TTS_BACKEND", "auto"), help="Use kokoro for the most natural local female voice, piper for high-quality fallback, or pyttsx3 for low-latency Windows speech.")
     parser.add_argument("--tts-audio-player", default=os.getenv("IRIS_TTS_AUDIO_PLAYER", "auto"))
     parser.add_argument("--pyttsx3-rate", type=int, default=int(os.getenv("IRIS_PYTTSX3_RATE", "165")))
     parser.add_argument("--pyttsx3-volume", type=float, default=float(os.getenv("IRIS_PYTTSX3_VOLUME", "1.0")))
+    parser.add_argument("--kokoro-model", default=default_kokoro_model)
+    parser.add_argument("--kokoro-voices", default=default_kokoro_voices)
+    parser.add_argument("--kokoro-voice", default=os.getenv("IRIS_KOKORO_VOICE", "af_bella"))
+    parser.add_argument("--kokoro-speed", type=float, default=float(os.getenv("IRIS_KOKORO_SPEED", "1.0")))
     parser.add_argument("--body-backend", choices=["none", "rest"], default=os.getenv("IRIS_BODY_BACKEND", "none"))
     parser.add_argument("--poppy-rest-url", default=os.getenv("POPPY_REST_URL", os.getenv("IRIS_POPPY_REST_URL", "http://poppy.local:8080")))
     parser.add_argument("--body-moves-dir", default=os.getenv("IRIS_BODY_MOVES_DIR", str(default_moves_dir)))
@@ -203,11 +248,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--body-release-on-close", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_BODY_RELEASE_ON_CLOSE", "1") != "0")
     parser.add_argument("--offline-llm", choices=["auto", "ollama", "none"], default=os.getenv("IRIS_OFFLINE_LLM", "auto"))
     parser.add_argument("--ollama-url", default=default_ollama_url)
-    parser.add_argument("--ollama-model", default=os.getenv("IRIS_OLLAMA_MODEL", "llama3.2:1b"))
+    parser.add_argument("--ollama-model", default=os.getenv("IRIS_OFFLINE_OLLAMA_MODEL", os.getenv("IRIS_OLLAMA_MODEL", "qwen2.5:3b")))
+    parser.add_argument("--ollama-timeout", type=float, default=float(os.getenv("IRIS_OLLAMA_TIMEOUT", "90")))
+    parser.add_argument("--ollama-num-predict", type=int, default=int(os.getenv("IRIS_OLLAMA_NUM_PREDICT", "64")))
     parser.add_argument("--startup-greeting", default=os.getenv("IRIS_STARTUP_GREETING", ""))
     parser.add_argument("--vosk-model", default=default_vosk_model)
     parser.add_argument("--piper-executable", default=str(model_dir / "piper" / piper_name))
-    parser.add_argument("--piper-voice", default=str(model_dir / "piper" / "en_US-amy-medium.onnx"))
+    parser.add_argument("--piper-voice", default=_default_piper_voice(model_dir))
     parser.add_argument("--deepgram-url", default=os.getenv("DEEPGRAM_AGENT_URL", "wss://agent.deepgram.com/v1/agent/converse"))
     parser.add_argument("--deepgram-listen-model", default=os.getenv("DEEPGRAM_LISTEN_MODEL", "nova-3"))
     parser.add_argument("--deepgram-speak-model", default=os.getenv("DEEPGRAM_SPEAK_MODEL", "aura-2-thalia-en"))
@@ -230,10 +277,43 @@ def _default_vosk_model(model_dir: Path) -> str:
     configured = os.getenv("IRIS_VOSK_MODEL", "").strip()
     if configured:
         return configured
-    better_model = model_dir / "vosk-model-en-us-0.22-lgraph"
-    if better_model.exists():
-        return str(better_model)
+    for name in (
+        "vosk-model-en-us-0.42",
+        "vosk-model-en-us-0.42-gigaspeech",
+        "vosk-model-en-us-0.22",
+        "vosk-model-en-us-0.22-lgraph",
+        "vosk-model-small-en-us-0.15",
+    ):
+        candidate = model_dir / name
+        if candidate.exists():
+            return str(candidate)
     return str(model_dir / "vosk-model-small-en-us-0.15")
+
+
+def _default_kokoro_model(model_dir: Path) -> str:
+    configured = os.getenv("IRIS_KOKORO_MODEL", "").strip()
+    if configured:
+        return configured
+    return str(model_dir / "kokoro" / "kokoro-v1.0.onnx")
+
+
+def _default_kokoro_voices(model_dir: Path) -> str:
+    configured = os.getenv("IRIS_KOKORO_VOICES", "").strip()
+    if configured:
+        return configured
+    return str(model_dir / "kokoro" / "voices-v1.0.bin")
+
+
+def _default_piper_voice(model_dir: Path) -> str:
+    configured = os.getenv("IRIS_PIPER_VOICE", "").strip()
+    if configured:
+        return configured
+    piper_dir = model_dir / "piper"
+    for name in ("en_US-lessac-high.onnx", "en_US-amy-high.onnx", "en_US-amy-medium.onnx"):
+        candidate = piper_dir / name
+        if candidate.exists():
+            return str(candidate)
+    return str(piper_dir / "en_US-lessac-high.onnx")
 
 
 def optional_float(value: str | None) -> float | None:
@@ -253,9 +333,43 @@ def should_use_deepgram(args: argparse.Namespace) -> bool:
         if args.mode == "online":
             print("DEEPGRAM_API_KEY is not set; falling back to offline mode.")
         return False
-    if args.mode == "online":
-        return True
-    return internet_available("agent.deepgram.com", 443)
+    available, reason = deepgram_transport_status(args.deepgram_url)
+    if not available:
+        print(f"Deepgram online voice unavailable: {reason}. Falling back to offline mode.")
+        return False
+    return True
+
+
+def resolve_camera_backend(args: argparse.Namespace) -> str:
+    return args.camera_backend
+
+
+def resolve_camera_url(args: argparse.Namespace) -> str:
+    if args.camera_url:
+        return args.camera_url
+    if args.camera_backend == "poppy-rest":
+        return args.poppy_rest_url
+    return ""
+
+
+def resolve_camera_flip(args: argparse.Namespace) -> str:
+    value = (args.camera_flip or "auto").lower()
+    if value == "auto":
+        return "rotate-180" if args.camera_backend == "poppy-rest" else "none"
+    return value
+
+
+def resolve_camera_preview(args: argparse.Namespace) -> str:
+    value = (args.camera_preview or "auto").lower()
+    if value == "auto":
+        return "on" if args.camera_backend == "poppy-rest" or args.object_detection != "off" else "off"
+    return value
+
+
+def resolve_camera_timeout(args: argparse.Namespace) -> float:
+    if args.camera_backend == "poppy-rest" or args.camera_url:
+        return max(float(args.camera_timeout), 10.0)
+    return float(args.camera_timeout)
 
 
 def internet_available(host: str, port: int) -> bool:
@@ -266,8 +380,23 @@ def internet_available(host: str, port: int) -> bool:
         return False
 
 
+def deepgram_transport_status(url: str) -> tuple[bool, str]:
+    parsed = urllib.parse.urlparse(url or "wss://agent.deepgram.com/v1/agent/converse")
+    host = parsed.hostname or "agent.deepgram.com"
+    port = parsed.port or (443 if parsed.scheme in {"wss", "https", ""} else 80)
+    try:
+        with socket.create_connection((host, port), timeout=3.0) as sock:
+            if parsed.scheme in {"ws", "http"} and port != 443:
+                return True, f"tcp connected to {host}:{port}"
+            context = ssl.create_default_context()
+            with context.wrap_socket(sock, server_hostname=host):
+                return True, f"tls connected to {host}:{port}"
+    except (OSError, ssl.SSLError) as exc:
+        return False, f"{host}:{port} TLS check failed ({exc.__class__.__name__}: {exc})"
+
+
 def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker, body: BodyController, greeting: str) -> int:
-    command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file)
+    command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file, body=body)
     reconnects = 0
     while True:
         agent = DeepgramAgent(
@@ -323,12 +452,14 @@ class RecentBodyCommandMemory:
         self,
         moves_dir: str | Path | None = None,
         capabilities_file: str | Path | None = None,
+        body: BodyController | None = None,
         window_seconds: float = 3.0,
         max_fragments: int = 5,
         repeat_window_seconds: float = 20.0,
     ) -> None:
         self.moves_dir = moves_dir
         self.capabilities_file = capabilities_file
+        self.body = body
         self.window_seconds = window_seconds
         self.repeat_window_seconds = repeat_window_seconds
         self._fragments: deque[tuple[float, str]] = deque(maxlen=max_fragments)
@@ -341,11 +472,6 @@ class RecentBodyCommandMemory:
         self.last_command = None
         self.last_text_had_command = False
         now = time.monotonic()
-        if self._is_repeat_request(text, now):
-            assert self.last_executed_command is not None
-            self._fragments.clear()
-            self._remember(self.last_executed_command, now)
-            return self.last_executed_command
         if self._is_filler(text):
             self._fragments.clear()
             return None
@@ -353,12 +479,19 @@ class RecentBodyCommandMemory:
         while self._fragments and now - self._fragments[0][0] > self.window_seconds:
             self._fragments.popleft()
         combined = " ".join(fragment for _at, fragment in self._fragments)
-        command = detect_body_command(combined, self.moves_dir, self.capabilities_file)
+        moves = self._available_moves()
+        command = detect_body_command(combined, self.moves_dir, self.capabilities_file, moves)
         if command is None:
-            command = detect_body_command(text, self.moves_dir, self.capabilities_file)
+            command = detect_body_command(text, self.moves_dir, self.capabilities_file, moves)
         if command is not None:
             self._fragments.clear()
             self._remember(command, now)
+            return command
+        if self._is_repeat_request(text, now):
+            assert self.last_executed_command is not None
+            self._fragments.clear()
+            self._remember(self.last_executed_command, now)
+            return self.last_executed_command
         return command
 
     def movement_prompt_hint(self) -> str:
@@ -379,6 +512,14 @@ class RecentBodyCommandMemory:
         self.last_text_had_command = True
         self.last_executed_command = command
         self.last_executed_at = now
+
+    def _available_moves(self) -> tuple[str, ...]:
+        if self.body is None or not self.body.enabled:
+            return ()
+        try:
+            return self.body.available_moves()
+        except Exception:
+            return ()
 
     def _is_repeat_request(self, text: str, now: float) -> bool:
         normalized = " ".join((text or "").lower().split()).strip(" .?!")
@@ -450,10 +591,14 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
         args.tts_audio_player,
         args.pyttsx3_rate,
         args.pyttsx3_volume,
+        Path(args.kokoro_model),
+        Path(args.kokoro_voices),
+        args.kokoro_voice,
+        args.kokoro_speed,
     )
     brain_backend = "none" if args.offline_llm == "none" else args.offline_llm
-    brain = OfflineBrain(brain_backend, args.ollama_url, args.ollama_model)
-    command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file)
+    brain = OfflineBrain(brain_backend, args.ollama_url, args.ollama_model, args.ollama_timeout, args.ollama_num_predict)
+    command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file, body=body)
 
     print(f"Mic/STT backend: {input_backend}")
     print(f"TTS backend: {speaker.backend}")
@@ -514,7 +659,7 @@ def runtime_prompt(body: BodyController) -> str:
     return (
         f"{PROMPT} A local Poppy REST body bridge is configured at {getattr(body, 'base_url', 'the configured robot')}. "
         f"Current body bridge status: {body.status}. "
-        f"The local controller can play any JSON move in the moves folder. Current moves: {', '.join(moves)}. "
+            f"The local controller can play JSON moves in the moves folder and REST-recorded moves exposed by the robot. Current moves: {', '.join(moves)}. "
         "It can also execute data-driven joint poses from the Poppy body capabilities file, such as moving the head, torso, arms, elbows, legs, knees, or a named motor to a safe target. "
         "When the user asks for one of those movements, the local controller will try to execute it asynchronously outside the language model. "
         "Acknowledge movement briefly and do not say you are not connected to the robot body unless the controller reports a problem. "
