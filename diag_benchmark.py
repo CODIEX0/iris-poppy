@@ -1,4 +1,6 @@
-﻿import requests, time, json, os
+﻿"""Small local benchmark for Ollama brain models and offline voice assets."""
+
+import requests, time, json, os
 
 url = "http://127.0.0.1:11434/api/chat"
 models = ["qwen2.5:7b", "qwen2.5:3b", "llama3.2:3b", "phi3:mini"]

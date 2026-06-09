@@ -1,3 +1,11 @@
+"""Offline speech input/output helpers used when Iris is not in Deepgram mode.
+
+``OfflineRecognizer`` chooses keyboard, faster-whisper, or Vosk input. 
+``SpeechOutput`` chooses pyttsx3, Piper, Kokoro, or console output. Both expose
+small callbacks so the face can animate listening and mouth visemes while audio
+is being captured or played.
+"""
+
 from __future__ import annotations
 
 import json
@@ -47,6 +55,8 @@ def estimate_duration(text: str, wpm: float = 145.0) -> float:
 
 
 class OfflineRecognizer:
+    """Offline speech recognizer with keyboard, Whisper, and Vosk backends."""
+
     def __init__(
         self,
         model_path: Path,
@@ -57,9 +67,15 @@ class OfflineRecognizer:
         publish_partials: bool = False,
         gain: float = 1.0,
         level_report_interval: float = 0.0,
+        whisper_model_path: Path | None = None,
+        whisper_device: str = "cpu",
+        whisper_compute_type: str = "int8",
         on_status: Optional[StatusCallback] = None,
     ) -> None:
         self.model_path = model_path.expanduser()
+        self.whisper_model_path = whisper_model_path.expanduser() if whisper_model_path is not None else Path()
+        self.whisper_device = (whisper_device or "cpu").strip()
+        self.whisper_compute_type = (whisper_compute_type or "int8").strip()
         self.requested_backend = backend
         self.sample_rate = sample_rate
         self.block_size = block_size
@@ -77,11 +93,83 @@ class OfflineRecognizer:
         self._muted_until = 0.0
         self._last_partial = ""
         self._last_level_report_at = 0.0
+        self._whisper_model = None
+        self._whisper_audio = bytearray()
+        self._whisper_seen_voice = False
+        self._whisper_last_voice_at = 0.0
+        self._whisper_transcribing = False
+        self._whisper_thread: Optional[threading.Thread] = None
+        self._whisper_min_audio_sec = float(os.getenv("IRIS_WHISPER_MIN_AUDIO_SEC", "0.75"))
+        self._whisper_silence_sec = float(os.getenv("IRIS_WHISPER_SILENCE_SEC", "0.65"))
+        self._whisper_max_audio_sec = float(os.getenv("IRIS_WHISPER_MAX_AUDIO_SEC", "8"))
+        self._whisper_rms_threshold = float(os.getenv("IRIS_WHISPER_RMS_THRESHOLD", "650"))
+        self._whisper_peak_threshold = int(os.getenv("IRIS_WHISPER_PEAK_THRESHOLD", "6500"))
+        self._whisper_no_speech_threshold = float(os.getenv("IRIS_WHISPER_NO_SPEECH_THRESHOLD", "0.62"))
+        self._whisper_log_prob_threshold = float(os.getenv("IRIS_WHISPER_LOG_PROB_THRESHOLD", "-1.05"))
 
     def start(self) -> str:
         if self.requested_backend == "keyboard":
             self._start_keyboard()
             return self.backend
+        if self.requested_backend in {"auto", "whisper"} and self._start_whisper():
+            return self.backend
+        if self.requested_backend == "whisper":
+            print("Whisper STT unavailable; trying Vosk fallback.")
+        if self.requested_backend in {"auto", "vosk", "whisper"} and self._start_vosk():
+            return self.backend
+        self._start_keyboard()
+        return self.backend
+
+    def _start_whisper(self) -> bool:
+        if not self.whisper_model_path.exists():
+            if self.requested_backend == "whisper":
+                print(f"Whisper model not found at {self.whisper_model_path}")
+            return False
+        try:
+            import sounddevice
+            from faster_whisper import WhisperModel
+
+            device = _normalize_input_device(self.device)
+            self._whisper_model = WhisperModel(
+                str(self.whisper_model_path),
+                device=self.whisper_device,
+                compute_type=self.whisper_compute_type,
+                local_files_only=True,
+            )
+
+            def callback(indata, frames, timestamp, status) -> None:
+                if time.monotonic() < self._muted_until:
+                    return
+                if status:
+                    print(f"STT input status: {status}")
+                data = _apply_int16_gain(bytes(indata), self.gain)
+                self._maybe_report_level(data)
+                self._audio_queue.put(data)
+
+            self._stream = sounddevice.RawInputStream(
+                samplerate=self.sample_rate,
+                blocksize=self.block_size,
+                device=device,
+                dtype="int16",
+                channels=1,
+                latency="low",
+                callback=callback,
+            )
+            self._stream.start()
+            self.backend = "whisper"
+            print(f"Whisper STT model: {self.whisper_model_path}")
+            print(f"Whisper STT runtime: device={self.whisper_device}, compute={self.whisper_compute_type}")
+            print(_selected_input_device_label(sounddevice, device))
+            if self.gain != 1.0:
+                print(f"STT microphone gain: {self.gain:.2f}x")
+            self._status("listening")
+            return True
+        except Exception as exc:
+            print(f"Whisper microphone mode unavailable: {exc}")
+            self._whisper_model = None
+            return False
+
+    def _start_vosk(self) -> bool:
         if self.model_path.exists():
             try:
                 import sounddevice
@@ -125,8 +213,7 @@ class OfflineRecognizer:
                 print(f"Vosk microphone mode unavailable: {exc}")
         else:
             print(f"Vosk model not found at {self.model_path}; using keyboard input.")
-        self._start_keyboard()
-        return self.backend
+        return False
 
     def _start_keyboard(self) -> None:
         if self._keyboard_thread is None:
@@ -148,7 +235,10 @@ class OfflineRecognizer:
     def poll(self) -> Optional[str]:
         if time.monotonic() < self._muted_until:
             self._drain_audio()
+            self._whisper_audio.clear()
             return None
+        if self.backend == "whisper":
+            return self._poll_whisper()
         while self._recognizer is not None and not self._audio_queue.empty():
             data = self._audio_queue.get_nowait()
             if self._recognizer.AcceptWaveform(data):
@@ -171,6 +261,72 @@ class OfflineRecognizer:
             return text
         except queue.Empty:
             return None
+
+    def _poll_whisper(self) -> Optional[str]:
+        now = time.monotonic()
+        while not self._audio_queue.empty():
+            data = self._audio_queue.get_nowait()
+            rms, peak = _int16_audio_stats(data)
+            has_voice = rms >= self._whisper_rms_threshold or peak >= self._whisper_peak_threshold
+            if has_voice:
+                self._whisper_seen_voice = True
+                self._whisper_last_voice_at = now
+                self._status("hearing")
+            self._whisper_audio.extend(data)
+            duration = len(self._whisper_audio) / max(1, self.sample_rate * 2)
+            if not self._whisper_seen_voice and duration > 1.5:
+                del self._whisper_audio[: int(self.sample_rate * 2 * 0.75)]
+            elif self._should_transcribe_whisper(now, duration):
+                audio = bytes(self._whisper_audio)
+                self._whisper_audio.clear()
+                self._whisper_seen_voice = False
+                self._start_whisper_transcription(audio)
+        try:
+            text = self._text_queue.get_nowait()
+            self._status("heard")
+            return text
+        except queue.Empty:
+            return None
+
+    def _should_transcribe_whisper(self, now: float, duration: float) -> bool:
+        if self._whisper_model is None or self._whisper_transcribing or not self._whisper_seen_voice:
+            return False
+        if duration < self._whisper_min_audio_sec:
+            return False
+        return now - self._whisper_last_voice_at >= self._whisper_silence_sec or duration >= self._whisper_max_audio_sec
+
+    def _start_whisper_transcription(self, audio: bytes) -> None:
+        if self._whisper_model is None:
+            return
+        self._whisper_transcribing = True
+        self._status("thinking")
+
+        def run() -> None:
+            try:
+                samples = _int16_bytes_to_float32(audio)
+                segments, _info = self._whisper_model.transcribe(
+                    samples,
+                    language="en",
+                    beam_size=1,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 650},
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                    no_speech_threshold=self._whisper_no_speech_threshold,
+                    log_prob_threshold=self._whisper_log_prob_threshold,
+                )
+                usable_segments = [segment for segment in segments if _usable_whisper_segment(segment, self._whisper_no_speech_threshold, self._whisper_log_prob_threshold)]
+                text = _clean_recognized_text(" ".join(segment.text for segment in usable_segments))
+                if text and not _looks_like_whisper_hallucination(text):
+                    self._text_queue.put(text)
+            except Exception as exc:
+                print(f"Whisper STT transcription failed: {exc}")
+            finally:
+                self._whisper_transcribing = False
+                self._status("listening")
+
+        self._whisper_thread = threading.Thread(target=run, daemon=True)
+        self._whisper_thread.start()
 
     def _status(self, status: str) -> None:
         if self.on_status is not None:
@@ -210,6 +366,8 @@ class OfflineRecognizer:
 
 
 class SpeechOutput:
+    """Speak text through the selected offline TTS backend and drive visemes."""
+
     def __init__(
         self,
         backend: str,
@@ -450,6 +608,39 @@ def list_input_devices() -> str:
     return "\n".join(lines)
 
 
+def list_audio_devices() -> str:
+    try:
+        import sounddevice
+    except Exception as exc:
+        return f"Could not list audio devices because sounddevice is unavailable: {exc}"
+    try:
+        devices = sounddevice.query_devices()
+        default_input = int(sounddevice.default.device[0])
+        default_output = int(sounddevice.default.device[1])
+    except Exception as exc:
+        return f"Could not list audio devices: {exc}"
+    lines = ["Available audio devices:", "Microphones:"]
+    for index, device in enumerate(devices):
+        input_channels = int(device.get("max_input_channels", 0) or 0)
+        if input_channels <= 0:
+            continue
+        marker = "*" if index == default_input else " "
+        name = str(device.get("name", "unknown"))
+        sample_rate = int(float(device.get("default_samplerate", 0.0) or 0.0))
+        lines.append(f"{marker} {index}: {name} ({input_channels} input channels, default {sample_rate} Hz)")
+    lines.append("Speakers:")
+    for index, device in enumerate(devices):
+        output_channels = int(device.get("max_output_channels", 0) or 0)
+        if output_channels <= 0:
+            continue
+        marker = "*" if index == default_output else " "
+        name = str(device.get("name", "unknown"))
+        sample_rate = int(float(device.get("default_samplerate", 0.0) or 0.0))
+        lines.append(f"{marker} {index}: {name} ({output_channels} output channels, default {sample_rate} Hz)")
+    lines.append("Use --mic-device <index> and --deepgram-output-device <index> to force specific Deepgram devices.")
+    return "\n".join(lines)
+
+
 def _normalize_input_device(device: str | None):
     value = (device or "").strip()
     if not value:
@@ -502,6 +693,53 @@ def _int16_audio_stats(data: bytes) -> tuple[float, int]:
     return math.sqrt(total / len(samples)), peak
 
 
+def _int16_bytes_to_float32(data: bytes):
+    import numpy as np
+
+    samples = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+    if samples.size == 0:
+        return samples
+    return samples / 32768.0
+
+
+def _looks_like_whisper_hallucination(text: str) -> bool:
+    normalized = _clean_recognized_text(text).lower().strip(" .!?")
+    hallucination_fragments = (
+        "i thought i'd write on something",
+        "i thought i would write on something",
+        "i don't know about you that's something",
+        "thanks for watching",
+        "thank you for watching",
+    )
+    if any(fragment in normalized for fragment in hallucination_fragments):
+        return True
+    return normalized in {
+        "thanks for watching",
+        "thank you for watching",
+        "thank you",
+        "you",
+    }
+
+
+def _usable_whisper_segment(segment, no_speech_threshold: float, log_prob_threshold: float) -> bool:
+    text = _clean_recognized_text(getattr(segment, "text", ""))
+    if not text:
+        return False
+    no_speech_prob = getattr(segment, "no_speech_prob", 0.0)
+    avg_logprob = getattr(segment, "avg_logprob", 0.0)
+    try:
+        if float(no_speech_prob) >= no_speech_threshold:
+            return False
+    except (TypeError, ValueError):
+        pass
+    try:
+        if float(avg_logprob) < log_prob_threshold:
+            return False
+    except (TypeError, ValueError):
+        pass
+    return not _looks_like_whisper_hallucination(text)
+
+
 def _preferred_voice(voices):
     if not voices:
         return None
@@ -519,6 +757,27 @@ def _wav_duration(wav_path: str) -> float:
             return float(wav.getnframes()) / float(wav.getframerate())
     except Exception:
         return 0.0
+
+
+def _write_float_wav(wav_path: str, samples, sample_rate: int) -> None:
+    import numpy as np
+
+    audio = np.asarray(samples)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if audio.size == 0:
+        audio = np.zeros(1, dtype=np.float32)
+    audio = np.nan_to_num(audio.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 1.0:
+        audio = audio / peak
+    int16_audio = np.clip(audio, -1.0, 1.0)
+    int16_audio = (int16_audio * 32767.0).astype("<i2")
+    with wave.open(wav_path, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(int(sample_rate or 24000))
+        wav.writeframes(int16_audio.tobytes())
 
 
 def _play_wav(wav_path: str, duration: float, audio_player: str) -> None:

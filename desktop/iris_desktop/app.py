@@ -1,3 +1,11 @@
+"""Desktop entrypoint that wires Iris's face, voice, vision, brain, and Poppy body.
+
+This module is intentionally orchestration-heavy: it parses runtime flags,
+chooses online Deepgram or offline local mode, creates the camera/face/body
+objects, and routes spoken text into movement, vision, and brain responses.
+Keep hardware-specific behavior in the lower-level modules where possible.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -13,58 +21,81 @@ import time
 import urllib.parse
 from collections import deque
 from pathlib import Path
+from typing import Callable
 
 from iris_desktop.body import BodyCommand, BodyController, available_move_names, create_body_controller, detect_body_command
-from iris_desktop.brain import OfflineBrain, clean_spoken_text
+from iris_desktop.brain import DEFAULT_OLLAMA_MODEL, OfflineBrain, clean_spoken_text
 from iris_desktop.deepgram_agent import DeepgramAgent
 from iris_desktop.face import FaceWindow
+from iris_desktop.face_mirror import FaceMirrorClient, mirror_url_from_base
+from iris_desktop.movement_code import MotionCodePlanner
+from iris_desktop.prompts import IRIS_PERSONA_PROMPT, STARTUP_GREETINGS
 from iris_desktop.types import Reply, Touch
 from iris_desktop.vision import CameraTracker
-from iris_desktop.voice import OfflineRecognizer, SpeechOutput, estimate_duration, list_input_devices
+from iris_desktop.voice import OfflineRecognizer, SpeechOutput, estimate_duration, list_audio_devices, list_input_devices
 
 
-PROMPT = (
-    "You are Iris, a friendly humanoid robot for kids and STEM demos. "
-    "Keep replies short, spoken, warm, and practical. You have local camera "
-    "vision, including fast OpenCV detections and, when available, a local free "
-    "Ollama vision-language model for open-vocabulary image understanding. "
-    "Sight-based questions may include current camera context with detected "
-    "objects, people, lighting, motion, and an AI visual description. Treat that "
-    "context as sensor evidence, not as a script. Reason from it when the user "
-    "asks what you see, asks what something is, or asks for advice about something "
-    "visible. Prefer the AI visual description over fixed MobileNet labels when "
-    "they conflict, but say when you are unsure. If current camera context reports "
-    "faces, bodies, or people above zero, do not say that no people are visible. "
-    "Never invent visible objects: if an object is not in the current named detections or AI visual description, say you do not see it clearly. "
-    "If detectors disagree or confidence is weak, say you are unsure instead of guessing. Do not claim to identify who "
-    "someone is. You can "
-    "control a Poppy humanoid body when Iris is connected to the robot through ROS "
-    "or the Poppy REST API. When running on this PC, explain that this is face, "
-    "voice, camera, and brain testing unless the robot body is connected. If asked "
-    "to move, answer briefly and only claim a movement is starting when the latest "
-    "user words directly request a supported movement. Do not infer or repeat "
-    "movements from fillers such as yes, yeah, okay, wait, or general conversation. "
-    "If the user says only yes, yeah, okay, k, or wait after a movement, just say "
-    "Okay or stay ready; do not say you are dancing, lifting, starting, or moving. "
-    "Only repeat a previous movement when the user explicitly says again, repeat that, "
-    "or do that. "
-    "Speak in plain text "
-    "only. Do not use markdown formatting, bullets, or asterisks for emphasis. "
-    "When local vision context is available, answer from it directly instead of "
-    "giving setup instructions."
+PROMPT = IRIS_PERSONA_PROMPT
+SHUTDOWN_CONFIRMATION_PROMPT = "Do you want me to shut down? Please say yes or no."
+SHUTDOWN_REPLY = "Okay, shutting down now."
+SHUTDOWN_CANCEL_REPLY = "Okay, staying online."
+_SHUTDOWN_REQUEST_RE = re.compile(
+    r"\b("
+    r"shutdown"
+    r"|shut\s+(?:me|yourself|iris|the\s+app|the\s+program|it)?\s*(?:down|off)"
+    r"|turn\s+(?:yourself|iris|the\s+app|the\s+program|it)\s+off"
+    r"|(?:can|could|will|would)\s+you\s+(?:turn\s+off|shut\s+down|power\s+down|go\s+offline)"
+    r"|power\s+(?:yourself|iris|the\s+app|the\s+program|it)?\s*(?:down|off)"
+    r"|close\s+(?:yourself|iris|the\s+app|the\s+program)"
+    r"|stop\s+(?:iris|the\s+app|the\s+program|running)"
+    r"|quit(?:\s+(?:iris|the\s+app|the\s+program))?"
+    r"|exit(?:\s+(?:iris|the\s+app|the\s+program))?"
+    r"|go\s+offline"
+    r")\b",
+    re.IGNORECASE,
+)
+_SHUTDOWN_CONFIRM_RE = re.compile(
+    r"\b("
+    r"yes|yeah|yep|confirm|confirmed|go\s+ahead|do\s+it|please\s+do"
+    r"|shut\s+(?:me|yourself|iris|the\s+app|the\s+program|it)?\s*(?:down|off)"
+    r"|turn\s+(?:yourself|iris|the\s+app|the\s+program|it)\s+off"
+    r"|power\s+(?:yourself|iris|the\s+app|the\s+program|it)?\s*(?:down|off)"
+    r"|quit(?:\s+(?:iris|the\s+app|the\s+program))?"
+    r"|exit(?:\s+(?:iris|the\s+app|the\s+program))?"
+    r")\b",
+    re.IGNORECASE,
+)
+_SHUTDOWN_CANCEL_RE = re.compile(
+    r"\b(no|nope|cancel|never\s+mind|stay\s+online|keep\s+running|do\s+not\s+shut\s+down|don't\s+shut\s+down)\b",
+    re.IGNORECASE,
 )
 
 
-STARTUP_GREETINGS = (
-    "Hello, I am Iris. My local eyes, ears, voice, and reasoning systems are online.",
-    "Hi, I am Iris, a smart humanoid robot. I am ready to see, listen, speak, and think with you.",
-    "Iris is awake. I can look around, understand what I see, and reason with you out loud.",
-    "Hello there. My robot mind is online, and I am ready for a new mission.",
-    "Hi, I am Iris. My camera is curious, my ears are listening, and my local brain is ready.",
-    "Iris systems are live. I can use local models to see, hear, speak, and think, even offline.",
-    "Hello, I am your smart robot humanoid Iris. Show me something, ask me something, or talk to me.",
-    "I am Iris, awake and thinking. Let us explore what I can see and understand today.",
-)
+class ShutdownConfirmation:
+    """Track a short-lived shutdown confirmation prompt."""
+
+    def __init__(self, timeout_seconds: float = 20.0) -> None:
+        self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self._pending_until = 0.0
+        self._lock = threading.Lock()
+
+    def request(self) -> None:
+        with self._lock:
+            self._pending_until = time.monotonic() + self.timeout_seconds
+
+    def consume(self, text: str) -> bool | None:
+        with self._lock:
+            if self._pending_until <= time.monotonic():
+                self._pending_until = 0.0
+                return None
+            if is_shutdown_confirmation(text):
+                self._pending_until = 0.0
+                return True
+            if is_shutdown_cancel(text):
+                self._pending_until = 0.0
+                return False
+            self._pending_until = 0.0
+            return None
 
 
 def load_env_files() -> None:
@@ -73,7 +104,7 @@ def load_env_files() -> None:
         executable_dir = Path(sys.executable).resolve().parent
         roots.extend([executable_dir, executable_dir.parent])
     source_root = Path(__file__).resolve().parents[2]
-    roots.extend([source_root, source_root / "desktop", source_root / "digital-iris-web"])
+    roots.extend([source_root, source_root / "desktop"])
 
     seen: set[Path] = set()
     for root in roots:
@@ -98,13 +129,16 @@ def load_env_file(path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Start Iris and keep the chosen online/offline runtime alive."""
     load_env_files()
     args = build_parser().parse_args(argv)
     if args.list_mics:
         print(list_input_devices())
         return 0
+    if args.list_audio_devices:
+        print(list_audio_devices())
+        return 0
     model_dir = Path(args.model_dir).expanduser()
-    greeting = choose_startup_greeting(args.startup_greeting)
     body = create_body_controller(
         args.body_backend,
         args.poppy_rest_url,
@@ -116,9 +150,29 @@ def main(argv: list[str] | None = None) -> int:
         args.body_release_on_close,
     )
     print(f"Body bridge: {body.status}")
+    greeting = choose_startup_greeting(args.startup_greeting, args, body)
+    print(f"Iris startup prompt: {greeting}")
+    if args.show_initial_prompt:
+        try:
+            print("\nIris system prompt:\n")
+            print(runtime_prompt(body))
+            return 0
+        finally:
+            body.close()
+
     camera_backend = resolve_camera_backend(args)
     camera_url = resolve_camera_url(args)
-    face = FaceWindow(args.width, args.height, args.fullscreen, args.face_display, args.face_video_driver, args.hide_cursor)
+    face_fullscreen = resolve_face_fullscreen(args)
+    face_hide_cursor = args.hide_cursor or (face_fullscreen and is_raspberry_pi())
+    if face_fullscreen and not args.fullscreen:
+        print("Iris head screen: full-screen face on Raspberry Pi (Poppy REST link active)")
+    face = FaceWindow(args.width, args.height, face_fullscreen, args.face_display, args.face_video_driver, face_hide_cursor)
+    face_mirror: FaceMirrorClient | None = None
+    mirror_url = resolve_face_mirror_url(args)
+    if mirror_url:
+        face_mirror = FaceMirrorClient(mirror_url)
+        face.set_mirror(face_mirror.send)
+        print(f"Iris face mirror: projecting face to robot Pi screen at {mirror_url}")
     camera = CameraTracker(
         args.camera_index,
         args.camera_width,
@@ -165,19 +219,22 @@ def main(argv: list[str] | None = None) -> int:
         body.close()
         camera.close()
         face.close()
+        if face_mirror is not None:
+            face_mirror.close()
 
 
 def build_parser() -> argparse.ArgumentParser:
     model_dir = Path(os.getenv("IRIS_DESKTOP_MODEL_DIR", Path.home() / ".iris" / "models"))
-    default_moves_dir = Path(__file__).resolve().parents[2] / "src" / "iris_motion" / "moves"
-    default_capabilities_file = default_moves_dir.parent / "config" / "body_capabilities.json"
+    default_moves_dir = Path(__file__).resolve().parent / "moves"
+    default_capabilities_file = Path(__file__).resolve().parent / "config" / "body_capabilities.json"
     default_ollama_url = os.getenv("IRIS_OLLAMA_URL", os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"))
     default_vosk_model = _default_vosk_model(model_dir)
+    default_whisper_model = _default_whisper_model(model_dir)
     default_no_camera = os.getenv("IRIS_NO_CAMERA", os.getenv("IRIS_DESKTOP_NO_CAMERA", "1")).strip().lower() not in {"0", "false", "no", "off"}
     piper_name = "piper.exe" if sys.platform == "win32" else "piper"
     default_kokoro_model = _default_kokoro_model(model_dir)
     default_kokoro_voices = _default_kokoro_voices(model_dir)
-    parser = argparse.ArgumentParser(description="Run Iris voice, mic, camera, and face without ROS.")
+    parser = argparse.ArgumentParser(description="Run Iris voice, brain, vision, face, and Poppy REST controls.")
     parser.add_argument("--mode", choices=["auto", "online", "offline"], default=os.getenv("IRIS_DESKTOP_MODE", "auto"))
     parser.add_argument("--model-dir", default=str(model_dir))
     parser.add_argument("--width", type=int, default=int(os.getenv("IRIS_FACE_WIDTH", "800")))
@@ -186,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--face-display", default=os.getenv("IRIS_FACE_DISPLAY", ""))
     parser.add_argument("--face-video-driver", default=os.getenv("IRIS_FACE_VIDEO_DRIVER", ""))
     parser.add_argument("--hide-cursor", action="store_true", default=os.getenv("IRIS_HIDE_CURSOR", "0") == "1")
+    parser.add_argument("--face-mirror", choices=["auto", "on", "off"], default=os.getenv("IRIS_FACE_MIRROR", "auto"), help="Project the desktop face onto the robot's Raspberry Pi screen. 'auto' mirrors whenever Iris is connected over the Poppy REST API.")
+    parser.add_argument("--face-mirror-url", default=os.getenv("IRIS_FACE_MIRROR_URL", ""), help="Explicit face-mirror endpoint, e.g. http://poppy.local:8089/face. Defaults to the Poppy REST host on the face-mirror port.")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--camera-width", type=int, default=int(os.getenv("IRIS_CAMERA_WIDTH", "640")))
     parser.add_argument("--camera-height", type=int, default=int(os.getenv("IRIS_CAMERA_HEIGHT", "480")))
@@ -222,14 +281,18 @@ def build_parser() -> argparse.ArgumentParser:
     camera_group.add_argument("--camera", dest="no_camera", action="store_false", help="Enable the desktop camera even when IRIS_NO_CAMERA is set.")
     camera_group.add_argument("--no-camera", dest="no_camera", action="store_true", help="Disable desktop camera capture and vision processing.")
     parser.set_defaults(no_camera=default_no_camera)
-    parser.add_argument("--stt-backend", choices=["auto", "vosk", "keyboard"], default="auto")
+    parser.add_argument("--stt-backend", choices=["auto", "whisper", "vosk", "keyboard"], default=os.getenv("IRIS_STT_BACKEND", "auto"), help="Use whisper for the most Deepgram-like offline STT, vosk for lower-latency fallback, or keyboard for typed input.")
     parser.add_argument("--list-mics", action="store_true", help="List microphone input devices and exit.")
+    parser.add_argument("--list-audio-devices", action="store_true", help="List microphone and speaker device indexes and exit.")
     parser.add_argument("--mic-device", default=os.getenv("IRIS_MIC_DEVICE", ""))
     parser.add_argument("--stt-sample-rate", type=int, default=int(os.getenv("IRIS_STT_SAMPLE_RATE", "16000")))
     parser.add_argument("--stt-block-size", type=int, default=int(os.getenv("IRIS_STT_BLOCK_SIZE", "4000")))
-    parser.add_argument("--stt-gain", type=float, default=float(os.getenv("IRIS_STT_GAIN", "2.0")))
+    parser.add_argument("--stt-gain", type=float, default=float(os.getenv("IRIS_STT_GAIN", "1.0")))
     parser.add_argument("--stt-show-partials", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_STT_SHOW_PARTIALS", "0") == "1")
     parser.add_argument("--stt-levels", type=float, default=float(os.getenv("IRIS_STT_LEVELS", "0")), help="Print microphone level every N seconds; 0 disables reports.")
+    parser.add_argument("--whisper-model", default=default_whisper_model, help="Path to a local faster-whisper model directory.")
+    parser.add_argument("--whisper-device", default=os.getenv("IRIS_WHISPER_DEVICE", "cpu"))
+    parser.add_argument("--whisper-compute-type", default=os.getenv("IRIS_WHISPER_COMPUTE_TYPE", "int8"))
     parser.add_argument("--tts-backend", choices=["auto", "kokoro", "piper", "pyttsx3", "console"], default=os.getenv("IRIS_TTS_BACKEND", "auto"), help="Use kokoro for the most natural local female voice, piper for high-quality fallback, or pyttsx3 for low-latency Windows speech.")
     parser.add_argument("--tts-audio-player", default=os.getenv("IRIS_TTS_AUDIO_PLAYER", "auto"))
     parser.add_argument("--pyttsx3-rate", type=int, default=int(os.getenv("IRIS_PYTTSX3_RATE", "165")))
@@ -246,12 +309,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--body-command-rate", type=float, default=float(os.getenv("IRIS_BODY_COMMAND_RATE", "12.0")))
     parser.add_argument("--body-torque-limit", type=float, default=float(os.getenv("IRIS_BODY_TORQUE_LIMIT", "40.0")))
     parser.add_argument("--body-release-on-close", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_BODY_RELEASE_ON_CLOSE", "1") != "0")
+    parser.add_argument("--movement-code", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_MOVEMENT_CODE", "1") != "0", help="Enable the local text-to-Python movement planner for body requests not covered by recorded moves.")
+    parser.add_argument("--movement-code-model", default=os.getenv("IRIS_MOVEMENT_CODE_MODEL", "qwen2.5-coder:latest"), help="Preferred local Ollama model for writing safe Python movement commands.")
+    parser.add_argument("--movement-code-timeout", type=float, default=float(os.getenv("IRIS_MOVEMENT_CODE_TIMEOUT", "25")))
+    parser.add_argument("--movement-code-show-code", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_MOVEMENT_CODE_SHOW_CODE", "1") != "0", help="Print generated movement Python after it passes the local safety validator.")
     parser.add_argument("--offline-llm", choices=["auto", "ollama", "none"], default=os.getenv("IRIS_OFFLINE_LLM", "auto"))
     parser.add_argument("--ollama-url", default=default_ollama_url)
-    parser.add_argument("--ollama-model", default=os.getenv("IRIS_OFFLINE_OLLAMA_MODEL", os.getenv("IRIS_OLLAMA_MODEL", "qwen2.5:3b")))
+    parser.add_argument("--ollama-model", default=os.getenv("IRIS_OFFLINE_OLLAMA_MODEL", os.getenv("IRIS_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)))
     parser.add_argument("--ollama-timeout", type=float, default=float(os.getenv("IRIS_OLLAMA_TIMEOUT", "90")))
     parser.add_argument("--ollama-num-predict", type=int, default=int(os.getenv("IRIS_OLLAMA_NUM_PREDICT", "64")))
+    parser.add_argument("--ollama-keep-alive", default=os.getenv("IRIS_OLLAMA_KEEP_ALIVE", "30m"), help="How long Ollama keeps the offline model resident between turns (for example 30m or -1 to keep it loaded). Keeps big models hot on capable machines.")
+    parser.add_argument("--ollama-warmup", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_OLLAMA_WARMUP", "1") != "0", help="Preload the offline brain model at startup so the first reply is fast.")
     parser.add_argument("--startup-greeting", default=os.getenv("IRIS_STARTUP_GREETING", ""))
+    parser.add_argument("--show-initial-prompt", action="store_true", default=os.getenv("IRIS_SHOW_INITIAL_PROMPT", "0") == "1", help="Print Iris's startup greeting and full system prompt, then exit without opening face, camera, mic, or speaker.")
     parser.add_argument("--vosk-model", default=default_vosk_model)
     parser.add_argument("--piper-executable", default=str(model_dir / "piper" / piper_name))
     parser.add_argument("--piper-voice", default=_default_piper_voice(model_dir))
@@ -260,17 +330,75 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--deepgram-speak-model", default=os.getenv("DEEPGRAM_SPEAK_MODEL", "aura-2-thalia-en"))
     parser.add_argument("--deepgram-think-provider", default=os.getenv("DEEPGRAM_THINK_PROVIDER", "open_ai"))
     parser.add_argument("--deepgram-think-model", default=os.getenv("DEEPGRAM_THINK_MODEL", "gpt-4o-mini"))
+    parser.add_argument("--deepgram-output-device", default=os.getenv("IRIS_DEEPGRAM_OUTPUT_DEVICE", os.getenv("IRIS_SPEAKER_DEVICE", "")), help="Optional sounddevice output index or name for Deepgram speech playback.")
     parser.add_argument("--deepgram-ping-interval", type=optional_float, default=optional_float(os.getenv("DEEPGRAM_PING_INTERVAL", "0")))
     parser.add_argument("--deepgram-ping-timeout", type=optional_float, default=optional_float(os.getenv("DEEPGRAM_PING_TIMEOUT", "0")))
     parser.add_argument("--deepgram-dynamic-prompt", action=argparse.BooleanOptionalAction, default=os.getenv("IRIS_DEEPGRAM_DYNAMIC_PROMPT", "1") != "0")
     return parser
 
 
-def choose_startup_greeting(configured: str = "") -> str:
+def choose_startup_greeting(
+    configured: str = "",
+    args: argparse.Namespace | None = None,
+    body: BodyController | None = None,
+) -> str:
     configured = (configured or "").strip()
     if configured:
         return configured
-    return random.choice(STARTUP_GREETINGS)
+    base = random.choice(("Hi, I'm Iris.", "Iris online.", "Hello, I'm Iris."))
+    abilities = startup_ability_summary(args, body)
+    if not abilities:
+        return base
+    return f"{base} {abilities}"
+
+
+def startup_ability_summary(
+    args: argparse.Namespace | None = None,
+    body: BodyController | None = None,
+) -> str:
+    if args is None:
+        return "Online: basic voice."
+
+    online: list[str] = []
+    unavailable: list[str] = []
+
+    mode = str(getattr(args, "mode", "auto") or "auto").lower()
+    has_deepgram_key = bool(os.getenv("DEEPGRAM_API_KEY", "").strip())
+    has_online_voice = mode == "online" or (mode == "auto" and has_deepgram_key)
+    if has_online_voice:
+        online.append("online voice")
+    else:
+        unavailable.append("online voice")
+
+    has_camera = not getattr(args, "no_camera", True)
+    if has_camera:
+        online.append("camera")
+    else:
+        unavailable.append("camera")
+
+    has_objects = has_camera and getattr(args, "object_detection", "off") != "off"
+    if has_objects:
+        online.append("object detection")
+    else:
+        unavailable.append("object detection")
+
+    has_vision_ai = getattr(args, "vision_ai", "off") != "off"
+    if has_vision_ai:
+        online.append("ai vision")
+    else:
+        unavailable.append("ai vision")
+
+    has_body = body is not None and body.enabled
+    if has_body:
+        online.append("body control")
+    else:
+        unavailable.append("body control")
+
+    online_text = ", ".join(online) if online else "none"
+    if not unavailable:
+        return f"Online: {online_text}."
+    unavailable_text = ", ".join(unavailable)
+    return f"Online: {online_text}. Unavailable: {unavailable_text}."
 
 
 def _default_vosk_model(model_dir: Path) -> str:
@@ -288,6 +416,23 @@ def _default_vosk_model(model_dir: Path) -> str:
         if candidate.exists():
             return str(candidate)
     return str(model_dir / "vosk-model-small-en-us-0.15")
+
+
+def _default_whisper_model(model_dir: Path) -> str:
+    configured = os.getenv("IRIS_WHISPER_MODEL", "").strip()
+    if configured:
+        return configured
+    whisper_root = model_dir / "whisper"
+    preferred = ("faster-whisper-small.en", "faster-whisper-base.en", "faster-whisper-medium.en", "faster-whisper-large-v3")
+    for name in preferred:
+        candidate = whisper_root / name
+        if candidate.exists():
+            return str(candidate)
+    if whisper_root.exists():
+        for candidate in sorted(whisper_root.iterdir()):
+            if candidate.is_dir():
+                return str(candidate)
+    return str(whisper_root / "faster-whisper-small.en")
 
 
 def _default_kokoro_model(model_dir: Path) -> str:
@@ -372,6 +517,59 @@ def resolve_camera_timeout(args: argparse.Namespace) -> float:
     return float(args.camera_timeout)
 
 
+def is_raspberry_pi() -> bool:
+    """Best-effort detection of the Raspberry Pi that drives Iris' head screen."""
+    forced = os.getenv("IRIS_FORCE_RASPBERRY_PI", "").strip().lower()
+    if forced in {"1", "true", "yes", "on"}:
+        return True
+    if forced in {"0", "false", "no", "off"}:
+        return False
+    if sys.platform != "linux":
+        return False
+    try:
+        model = Path("/sys/firmware/devicetree/base/model").read_bytes().decode("utf-8", "ignore")
+        if "raspberry pi" in model.lower():
+            return True
+    except OSError:
+        pass
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").lower()
+        if "raspberry pi" in cpuinfo or "bcm2" in cpuinfo:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def resolve_face_fullscreen(args: argparse.Namespace) -> bool:
+    """Iris fills the head screen full-screen only on the Raspberry Pi while
+    embodied through the Poppy REST API; on a regular desktop it stays windowed."""
+    if args.fullscreen:
+        return True
+    auto = os.getenv("IRIS_FACE_FULLSCREEN_AUTO", "1").strip().lower() not in {"0", "false", "no", "off"}
+    if auto and args.body_backend == "rest" and is_raspberry_pi():
+        return True
+    return False
+
+
+def resolve_face_mirror_url(args: argparse.Namespace) -> str:
+    """Where to project the face so it also shows on the robot's Pi screen.
+
+    The mirror only runs when Iris is embodied over the Poppy REST API, so by
+    default it streams the face to the same host as the Poppy REST server (on
+    the face-mirror port). ``--face-mirror off`` disables it; a custom URL or
+    ``IRIS_FACE_MIRROR_URL`` overrides the derived address."""
+    mode = (getattr(args, "face_mirror", "auto") or "auto").strip().lower()
+    if mode == "off":
+        return ""
+    explicit = (getattr(args, "face_mirror_url", "") or "").strip()
+    if explicit:
+        return explicit
+    if mode == "on" or args.body_backend == "rest":
+        return mirror_url_from_base(args.poppy_rest_url)
+    return ""
+
+
 def internet_available(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=2.0):
@@ -396,7 +594,24 @@ def deepgram_transport_status(url: str) -> tuple[bool, str]:
 
 
 def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker, body: BodyController, greeting: str) -> int:
+    """Run the Deepgram-backed loop: audio, agent text events, face, and camera."""
     command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file, body=body)
+    movement_planner = create_movement_planner(args, body)
+    shutdown_confirmation = ShutdownConfirmation()
+    shutdown_requested = threading.Event()
+    shutdown_scheduled = threading.Event()
+
+    def request_shutdown(delay_seconds: float = 2.0) -> None:
+        if shutdown_scheduled.is_set():
+            return
+        shutdown_scheduled.set()
+
+        def stop_later() -> None:
+            time.sleep(max(0.0, delay_seconds))
+            shutdown_requested.set()
+
+        threading.Thread(target=stop_later, daemon=True).start()
+
     reconnects = 0
     while True:
         agent = DeepgramAgent(
@@ -407,13 +622,28 @@ def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker
             speak_model=args.deepgram_speak_model,
             think_provider=args.deepgram_think_provider,
             think_model=args.deepgram_think_model,
+            input_sample_rate=args.stt_sample_rate,
+            input_device=args.mic_device,
+            output_device=args.deepgram_output_device,
+            input_level_report_seconds=args.stt_levels,
             websocket_ping_interval=args.deepgram_ping_interval,
             websocket_ping_timeout=args.deepgram_ping_timeout,
             greeting=greeting,
-            on_text=lambda role, text: on_deepgram_text(face, camera, body, command_memory, role, text),
+            on_text=lambda role, text: on_deepgram_text(
+                face,
+                camera,
+                body,
+                command_memory,
+                movement_planner,
+                role,
+                text,
+                inject=agent.inject_message,
+                request_shutdown=request_shutdown,
+                shutdown_confirmation=shutdown_confirmation,
+            ),
             on_viseme=face.set_viseme,
             prompt_context=(
-                (lambda user_text: online_prompt_context(camera, body, command_memory, user_text))
+                (lambda user_text: online_prompt_context(camera, body, command_memory, movement_planner, user_text))
                 if args.deepgram_dynamic_prompt
                 else None
             ),
@@ -429,6 +659,9 @@ def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker
         thread.start()
         try:
             while True:
+                if shutdown_requested.is_set():
+                    print("Iris shutdown: command received")
+                    return 0
                 face.set_eye_target(camera.poll())
                 face.step()
                 if agent.error is not None:
@@ -448,6 +681,12 @@ def run_online(args: argparse.Namespace, face: FaceWindow, camera: CameraTracker
 
 
 class RecentBodyCommandMemory:
+    """Remember recent movement commands so "again" has a safe target.
+
+    The detector is deliberately conservative: it only repeats a body command
+    when the user explicitly asks for a repeat, which prevents conversational
+    fillers from accidentally re-triggering robot motion.
+    """
     def __init__(
         self,
         moves_dir: str | Path | None = None,
@@ -532,7 +771,69 @@ class RecentBodyCommandMemory:
         return normalized in {"k", "ok", "okay", "yeah", "yes", "yep", "wait", "hold on", "sure"}
 
 
-def on_deepgram_text(face: FaceWindow, camera: CameraTracker, body: BodyController, command_memory: RecentBodyCommandMemory, role: str, text: str) -> None:
+def create_movement_planner(args: argparse.Namespace, body: BodyController) -> MotionCodePlanner:
+    return MotionCodePlanner(
+        enabled=args.movement_code,
+        body=body,
+        moves_dir=args.body_moves_dir,
+        capabilities_file=args.body_capabilities_file,
+        ollama_url=args.ollama_url,
+        model=args.movement_code_model or args.ollama_model,
+        timeout_sec=args.movement_code_timeout,
+        show_code=args.movement_code_show_code,
+    )
+
+
+_SCAN_REQUEST_RE = re.compile(
+    r"\b("
+    r"scan(\s+(your|the))?\s+(motors?|servos?|body|joints?)"
+    r"|run\s+a\s+(scan|diagnostic|self[-\s]?test|systems?\s+check)"
+    r"|diagnostics?"
+    r"|systems?\s+check"
+    r"|self[-\s]?test"
+    r"|health\s+check"
+    r"|motor\s+(check|status)"
+    r"|check\s+(your|the)\s+(motors?|servos?|body|joints?)"
+    r"|are\s+(your|the)\s+motors?\s+(ok|okay|alright|fine|healthy)"
+    r"|how\s+are\s+(your|the)\s+motors?"
+    r"|any\s+(motors?\s+)?(damaged|overheating|too\s+hot)"
+    r")\b"
+)
+
+
+def is_scan_request(text: str) -> bool:
+    """Return True when the user is asking Iris to scan/report her motor health."""
+    return bool(_SCAN_REQUEST_RE.search(text.lower()))
+
+
+def is_shutdown_request(text: str) -> bool:
+    """Return True when the user is asking the desktop runtime to exit."""
+    return bool(_SHUTDOWN_REQUEST_RE.search((text or "").lower()))
+
+
+def is_shutdown_confirmation(text: str) -> bool:
+    """Return True when the user confirms a pending shutdown request."""
+    return bool(_SHUTDOWN_CONFIRM_RE.search((text or "").lower()))
+
+
+def is_shutdown_cancel(text: str) -> bool:
+    """Return True when the user cancels a pending shutdown request."""
+    return bool(_SHUTDOWN_CANCEL_RE.search((text or "").lower()))
+
+
+def on_deepgram_text(
+    face: FaceWindow,
+    camera: CameraTracker,
+    body: BodyController,
+    command_memory: RecentBodyCommandMemory,
+    movement_planner: MotionCodePlanner,
+    role: str,
+    text: str,
+    inject: Callable[[str], bool] | None = None,
+    request_shutdown: Callable[[], None] | None = None,
+    shutdown_confirmation: ShutdownConfirmation | None = None,
+) -> None:
+    """Handle status/user/assistant events from the Deepgram Agent stream."""
     print(f"Deepgram {role}: {text}")
     lowered = text.lower()
     if role == "status" and "startedspeaking" in lowered:
@@ -540,23 +841,72 @@ def on_deepgram_text(face: FaceWindow, camera: CameraTracker, body: BodyControll
     elif role == "status" and "thinking" in lowered:
         face.set_state("thinking")
     elif role == "user":
+        if shutdown_confirmation is not None:
+            confirmation = shutdown_confirmation.consume(text)
+            if confirmation is True:
+                print("Iris shutdown: confirmed; stopping after acknowledgement")
+                face.set_state("speaking")
+                face.set_emotion("neutral")
+                if inject is not None:
+                    inject(SHUTDOWN_REPLY)
+                if request_shutdown is not None:
+                    request_shutdown()
+                return
+            if confirmation is False:
+                print("Iris shutdown: cancelled")
+                face.set_state("speaking")
+                face.set_emotion("neutral")
+                if inject is not None:
+                    inject(SHUTDOWN_CANCEL_REPLY)
+                return
+        if is_shutdown_request(text):
+            print("Iris shutdown: confirmation requested")
+            face.set_state("speaking")
+            face.set_emotion("neutral")
+            if shutdown_confirmation is not None:
+                shutdown_confirmation.request()
+            if inject is not None:
+                inject(SHUTDOWN_CONFIRMATION_PROMPT)
+            return
+        if body.enabled and is_scan_request(text):
+            report = body.scan_health()
+            print(f"Iris motor scan: {report.spoken}")
+            face.set_state("speaking")
+            face.set_emotion("thinking")
+            if inject is not None:
+                inject(report.spoken)
+            return
         command = command_memory.detect(text)
+        movement_result = None
         if command is not None:
+            # Scan before moving so Iris can warn about damaged or hot motors first.
+            report = body.scan_health() if body.enabled else None
+            if report is not None and report.warnings:
+                print(f"Iris motor scan: {report.spoken}")
+                if inject is not None:
+                    inject(report.spoken)
             moved = body.play_command(command)
             print(f"Iris body: {command.name} ({'started' if moved else body.status})")
+        else:
+            movement_result = movement_planner.consume_last_result() or movement_planner.handle(text)
+            if movement_result is not None:
+                print(f"Iris movement code: {movement_result.action} ({'started' if movement_result.executed else body.status})")
         if needs_vision_context(text):
             print(f"Iris vision: {camera.describe_scene()}")
         face.set_state("thinking")
-        face.set_emotion(command.emotion if command is not None else "thinking")
+        face.set_emotion(command.emotion if command is not None else movement_result.emotion if movement_result is not None else "thinking")
     elif role in {"assistant", "agent"}:
         face.set_state("speaking")
         face.set_emotion("happy")
 
 
-def online_prompt_context(camera: CameraTracker, body: BodyController, command_memory: RecentBodyCommandMemory, user_text: str) -> str | None:
+def online_prompt_context(camera: CameraTracker, body: BodyController, command_memory: RecentBodyCommandMemory, movement_planner: MotionCodePlanner, user_text: str) -> str | None:
     prompt = runtime_prompt(body)
     if body.enabled:
         prompt = f"{prompt}\n\n{command_memory.movement_prompt_hint()}"
+        movement_result = movement_planner.handle(user_text)
+        if movement_result is not None:
+            prompt = f"{prompt}\n\n{movement_result.prompt_context}\nReply with one short acknowledgement of the movement code result."
     context = vision_prompt_context(camera, user_text, wait_for_ai=False, online=True)
     if context is None:
         return prompt
@@ -572,6 +922,7 @@ def vision_prompt_context(camera: CameraTracker, user_text: str, wait_for_ai: bo
 
 
 def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, camera: CameraTracker, body: BodyController, greeting: str) -> int:
+    """Run the local STT/TTS/Ollama loop without Deepgram."""
     recognizer = OfflineRecognizer(
         Path(args.vosk_model),
         backend=args.stt_backend,
@@ -581,6 +932,9 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
         publish_partials=args.stt_show_partials,
         gain=args.stt_gain,
         level_report_interval=args.stt_levels,
+        whisper_model_path=Path(args.whisper_model),
+        whisper_device=args.whisper_device,
+        whisper_compute_type=args.whisper_compute_type,
         on_status=lambda status: on_voice_status(face, status),
     )
     input_backend = recognizer.start()
@@ -597,12 +951,23 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
         args.kokoro_speed,
     )
     brain_backend = "none" if args.offline_llm == "none" else args.offline_llm
-    brain = OfflineBrain(brain_backend, args.ollama_url, args.ollama_model, args.ollama_timeout, args.ollama_num_predict)
+    brain = OfflineBrain(brain_backend, args.ollama_url, args.ollama_model, args.ollama_timeout, args.ollama_num_predict, keep_alive=args.ollama_keep_alive)
     command_memory = RecentBodyCommandMemory(args.body_moves_dir, args.body_capabilities_file, body=body)
+    movement_planner = create_movement_planner(args, body)
+    shutdown_confirmation = ShutdownConfirmation()
 
     print(f"Mic/STT backend: {input_backend}")
     print(f"TTS backend: {speaker.backend}")
     print(f"Offline brain: {brain.status}")
+    if brain.use_ollama and args.ollama_warmup:
+        # Preload the model off the main thread so the face/camera start immediately
+        # while a capable machine loads a large model in the background.
+        def _warmup() -> None:
+            if brain.warmup():
+                print(f"Offline brain warm: {brain.status}")
+        threading.Thread(target=_warmup, daemon=True).start()
+    if body.enabled and movement_planner.enabled:
+        print("Movement code layer: enabled (local Ollama, safe Python motion calls)")
     print("Say something, or type into the terminal if keyboard mode is active.")
     face.set_state("listening")
 
@@ -617,23 +982,82 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
     face.on_touch = handle_touch
     speak_reply(face, speaker, Reply(greeting, "excited"), recognizer)
     try:
+        camera_stats_interval = max(0.0, float(os.getenv("IRIS_CAMERA_STATS_INTERVAL", "0")))
+        next_camera_stats_at = time.monotonic() + camera_stats_interval if camera_stats_interval > 0 else 0.0
+        # The brain reply can take a while with a large local model. Run it on a
+        # worker thread so the face animation and eye tracking stay smooth while
+        # Iris is thinking, then speak the reply once it is ready.
+        thinking_reply: list[Reply] = []
+        thinking_thread: threading.Thread | None = None
+
+        def _think(prompt_text: str) -> None:
+            try:
+                thinking_reply.append(brain.reply(prompt_text, vision_prompt_context(camera, prompt_text)))
+            except Exception as exc:
+                thinking_reply.append(Reply(f"My thinking brain hit a snag: {exc.__class__.__name__}.", "thinking"))
+
         while True:
             face.set_eye_target(camera.poll())
+            if thinking_thread is not None:
+                if not thinking_thread.is_alive() and thinking_reply:
+                    reply = thinking_reply.pop()
+                    thinking_thread = None
+                    speak_reply(face, speaker, reply, recognizer)
+                else:
+                    face.step()
+                    time.sleep(0.005)
+                    continue
             text = recognizer.poll()
             if text:
                 print(f"You: {text}")
                 face.set_emotion("thinking")
+                confirmation = shutdown_confirmation.consume(text)
+                if confirmation is True:
+                    print("Iris shutdown: confirmed")
+                    speak_shutdown_reply(face, speaker, recognizer)
+                    return 0
+                if confirmation is False:
+                    print("Iris shutdown: cancelled")
+                    speak_reply(face, speaker, Reply(SHUTDOWN_CANCEL_REPLY, "neutral"), recognizer)
+                    continue
+                if is_shutdown_request(text):
+                    print("Iris shutdown: confirmation requested")
+                    shutdown_confirmation.request()
+                    speak_reply(face, speaker, Reply(SHUTDOWN_CONFIRMATION_PROMPT, "neutral"), recognizer)
+                    continue
+                if body.enabled and is_scan_request(text):
+                    report = body.scan_health()
+                    speak_reply(face, speaker, Reply(report.spoken, "thinking"), recognizer)
+                    face.step()
+                    continue
                 command = command_memory.detect(text)
                 if command is not None:
+                    # Scan before moving so Iris warns about damaged or hot motors first.
+                    report = body.scan_health() if body.enabled else None
                     moved = body.play_command(command)
-                    reply = Reply(command.confirmation if moved else f"I heard the movement command, but {body.status}.", command.emotion if moved else "thinking")
+                    if moved:
+                        prefix = f"{report.spoken} " if report is not None and report.warnings else ""
+                        reply = Reply(f"{prefix}{command.confirmation}", command.emotion)
+                    else:
+                        reply = Reply(f"I heard the movement command, but {body.status}.", "thinking")
+                    speak_reply(face, speaker, reply, recognizer)
+                elif (movement_result := movement_planner.handle(text)) is not None:
+                    speak_reply(face, speaker, Reply(movement_result.spoken_reply, movement_result.emotion), recognizer)
                 else:
-                    reply = brain.reply(text, vision_prompt_context(camera, text))
-                speak_reply(face, speaker, reply, recognizer)
+                    # Heavy path: generate the reply off the main loop.
+                    face.set_state("thinking")
+                    thinking_reply.clear()
+                    thinking_thread = threading.Thread(target=_think, args=(text,), daemon=True)
+                    thinking_thread.start()
             face.step()
+            if next_camera_stats_at and time.monotonic() >= next_camera_stats_at:
+                stats = camera.camera_stats()
+                print(f"[Camera] fps={stats['fps']} frames={int(stats['frames'])} dropped={int(stats['dropped'])} analysis_ms={stats['analysis_ms']}")
+                next_camera_stats_at = time.monotonic() + camera_stats_interval
             time.sleep(0.005)
     finally:
         recognizer.stop()
+        camera.stop_background()
 
 
 def speak_reply(face: FaceWindow, speaker: SpeechOutput, reply: Reply, recognizer: OfflineRecognizer | None = None) -> None:
@@ -645,6 +1069,15 @@ def speak_reply(face: FaceWindow, speaker: SpeechOutput, reply: Reply, recognize
     speaker.speak_async(spoken_text, reply.emotion, face.set_viseme, lambda: face.set_state("listening"))
 
 
+def speak_shutdown_reply(face: FaceWindow, speaker: SpeechOutput, recognizer: OfflineRecognizer | None = None) -> None:
+    spoken_text = clean_spoken_text(SHUTDOWN_REPLY)
+    if recognizer is not None:
+        recognizer.mute_for(estimate_duration(spoken_text) + 0.5)
+    face.set_emotion("neutral")
+    face.set_state("speaking")
+    speaker.speak(spoken_text, "neutral", face.set_viseme)
+
+
 def on_voice_status(face: FaceWindow, status: str) -> None:
     if status in {"listening", "hearing"}:
         face.set_state("listening")
@@ -653,17 +1086,24 @@ def on_voice_status(face: FaceWindow, status: str) -> None:
 
 
 def runtime_prompt(body: BodyController) -> str:
+    base_prompt = PROMPT
     if not body.enabled:
-        return PROMPT
+        return base_prompt
     moves = body.available_moves() or available_move_names()
     return (
-        f"{PROMPT} A local Poppy REST body bridge is configured at {getattr(body, 'base_url', 'the configured robot')}. "
+        f"{base_prompt} A local Poppy REST body bridge is configured at {getattr(body, 'base_url', 'the configured robot')}. "
         f"Current body bridge status: {body.status}. "
-            f"The local controller can play JSON moves in the moves folder and REST-recorded moves exposed by the robot. Current moves: {', '.join(moves)}. "
-        "It can also execute data-driven joint poses from the Poppy body capabilities file, such as moving the head, torso, arms, elbows, legs, knees, or a named motor to a safe target. "
+        f"The local controller can play controller-approved JSON moves in the moves folder. Current safe moves: {', '.join(moves)}. "
+        "REST-recorded robot moves are only available when the controller can verify they do not use disabled motors. "
+        "It can also execute data-driven joint poses from the Poppy body capabilities file, such as moving the head, arms, elbows, legs, knees, or a named safe motor to a safe target. "
+        "The damaged spine/trunk motors are disabled by default, so torso, spine, bowing, walking, dancing, and trunk-dependent moves may be refused. "
+        "Before every movement, the controller scans motor health and may report damaged, missing, warm, hot, critical, or unreachable motors. "
+        "When a requested gesture does not already exist, the local controller may synthesize a new safe upper-body move, validate it against joint limits and collision checks, run it slowly the first time, and save it for reuse. "
+        "Thermal monitoring runs in the background, so motion may be slowed, reduced, or refused when motors are warm or too hot. "
+        "Autonomous motion, wandering, and automatic walking are not available in this runtime. "
         "When the user asks for one of those movements, the local controller will try to execute it asynchronously outside the language model. "
         "Acknowledge movement briefly and do not say you are not connected to the robot body unless the controller reports a problem. "
-        "For unsupported movements, suggest recording a new move or using a direct joint/body-part command."
+        "For unsupported movements, suggest recording a new safe move or using a direct joint/body-part command that avoids disabled motors."
     )
 
 
@@ -687,6 +1127,17 @@ def needs_vision_context(text: str) -> bool:
 VISION_REQUEST_PHRASES = (
     "what can you see",
     "what do you see",
+    "what's on camera",
+    "what is on camera",
+    "what is in the camera",
+    "what is in your camera",
+    "what is on the camera window",
+    "what is in the camera window",
+    "what is on the camera preview",
+    "what is displayed on the camera",
+    "what is being displayed on the camera",
+    "camera window",
+    "camera preview",
     "can you see",
     "look around",
     "look at the room",
@@ -718,6 +1169,9 @@ VISION_REQUEST_PHRASES = (
     "identify that",
     "describe this",
     "describe that",
+    "describe what you see",
+    "describe the camera",
+    "describe the camera view",
     "explain this",
     "explain that",
     "tell me about this",

@@ -1,3 +1,5 @@
+"""Download and optionally extract a Roboflow dataset for vision experiments."""
+
 from __future__ import annotations
 
 import argparse

@@ -1,3 +1,5 @@
+"""Validate the optional Ollama vision model using a generated test image."""
+
 from __future__ import annotations
 
 import argparse

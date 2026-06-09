@@ -69,7 +69,7 @@ Iris Desktop for Windows
 
 1. Copy .env.local.example to .env.local.
 2. Paste DEEPGRAM_API_KEY for online voice mode.
-3. Paste GEMINI_API_KEY if you want the same env file to be usable by ROS brain tests.
+3. Paste GEMINI_API_KEY if you want cloud brain fallback outside Deepgram.
 4. Double-click run_iris_online.bat for Deepgram online mode.
 5. Double-click run_iris_offline.bat for offline local mode.
 

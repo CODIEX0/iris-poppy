@@ -1,3 +1,10 @@
+"""Optional Ollama vision-language analysis for camera snapshots.
+
+The detector in ``vision.py`` is fast and local but limited to model labels.
+This module adds a slower open-vocabulary description path, rate-limited and
+cached so it can enrich answers without blocking the face loop on every frame.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -20,6 +27,8 @@ VISION_SYSTEM_PROMPT = (
 
 @dataclass
 class VisionAIResult:
+    """Cached answer from an optional local vision-language model."""
+
     text: str = ""
     status: str = "disabled"
     model: str = ""
@@ -27,6 +36,8 @@ class VisionAIResult:
 
 
 class OllamaVisionAnalyzer:
+    """Rate-limited Ollama vision model client used to enrich scene context."""
+
     def __init__(
         self,
         mode: str = "auto",

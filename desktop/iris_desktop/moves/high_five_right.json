@@ -1,0 +1,56 @@
+{
+  "name": "high_five_right",
+  "description": "high five right",
+  "mood": "calm",
+  "duration_s": 1.8634,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0,
+        "r_arm_z": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.5634,
+      "positions": {
+        "r_shoulder_y": -67.60901982543714,
+        "r_shoulder_x": -19.48056503444799,
+        "r_elbow_y": -10.313240312354818,
+        "r_arm_z": -4.583662361046586,
+        "head_z": -8.021409131831525
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.2634,
+      "positions": {
+        "r_shoulder_y": -67.60901982543714,
+        "r_shoulder_x": -19.48056503444799,
+        "r_elbow_y": -10.313240312354818,
+        "r_arm_z": -4.583662361046586,
+        "head_z": -8.021409131831525
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.8634,
+      "positions": {
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0,
+        "r_arm_z": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

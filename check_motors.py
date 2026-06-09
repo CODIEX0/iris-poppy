@@ -1,3 +1,9 @@
+"""Quick manual probe for the Poppy REST motor list endpoint.
+
+Use this when debugging a specific robot/IP outside the full Iris app. Update
+``base_url`` before running; the script performs no movement.
+"""
+
 import urllib.request
 import json
 

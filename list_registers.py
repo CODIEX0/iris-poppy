@@ -1,3 +1,9 @@
+"""List available Poppy REST registers for a few known motors.
+
+This is a low-level diagnostic helper for learning what the robot controller
+exposes. It only reads register metadata and does not command movement.
+"""
+
 import urllib.request
 import json
 

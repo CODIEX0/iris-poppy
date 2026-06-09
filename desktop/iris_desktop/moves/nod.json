@@ -1,0 +1,60 @@
+{
+  "name": "nod",
+  "description": "nod",
+  "mood": "calm",
+  "duration_s": 1.5,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "head_y": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.3,
+      "positions": {
+        "head_y": 20.05352282957881,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.6,
+      "positions": {
+        "head_y": -5.729577951308233,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.9,
+      "positions": {
+        "head_y": 20.05352282957881,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.2,
+      "positions": {
+        "head_y": -5.729577951308233,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.5,
+      "positions": {
+        "head_y": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

@@ -1,3 +1,10 @@
+"""Pygame face renderer for Iris's desktop or robot-head screen.
+
+The face is deliberately small and dependency-light: the app updates emotion,
+listening/speaking state, visemes, and eye target; this class draws the current
+state and reports touch/mouse events back to the app.
+"""
+
 from __future__ import annotations
 
 import math
@@ -10,6 +17,8 @@ from iris_desktop.types import EyeTarget, Touch
 
 
 class FaceWindow:
+    """Mutable face state plus the Pygame drawing/event loop."""
+
     def __init__(
         self,
         width: int = 800,
@@ -25,8 +34,6 @@ class FaceWindow:
             os.environ["SDL_VIDEODRIVER"] = video_driver
         import pygame
 
-        self.width = width
-        self.height = height
         self.emotion = "neutral"
         self.viseme = "rest"
         self.state = "listening"
@@ -36,20 +43,60 @@ class FaceWindow:
         self._mouse_down: Optional[Tuple[int, int, float]] = None
         self._pygame = pygame
         pygame.init()
-        flags = pygame.FULLSCREEN if fullscreen else 0
+        flags = 0
+        if fullscreen:
+            flags = pygame.FULLSCREEN | pygame.SCALED
+            # Fill the head screen edge-to-edge using its native resolution so
+            # the face reads as an actual face rather than a small window.
+            try:
+                info = pygame.display.Info()
+                if info.current_w > 0 and info.current_h > 0:
+                    width = info.current_w
+                    height = info.current_h
+            except pygame.error:
+                pass
+        self.width = width
+        self.height = height
         self._screen = pygame.display.set_mode((width, height), flags)
         pygame.display.set_caption("Iris Desktop")
         pygame.mouse.set_visible(not hide_cursor)
         self._clock = pygame.time.Clock()
         self._last_viseme_at = 0.0
+        self._mirror: Optional[Callable[[dict], None]] = None
+
+    def set_mirror(self, mirror: Optional[Callable[[dict], None]]) -> None:
+        """Attach a callback that receives the current face state whenever it
+        changes, used to project the same face onto the robot's Pi screen."""
+        self._mirror = mirror
+        if mirror is not None:
+            self._notify_mirror()
+
+    def _notify_mirror(self) -> None:
+        mirror = self._mirror
+        if mirror is None:
+            return
+        with self._lock:
+            snapshot = {
+                "emotion": self.emotion,
+                "state": self.state,
+                "viseme": self.viseme,
+                "eye_x": self.eye_target.x,
+                "eye_y": self.eye_target.y,
+            }
+        try:
+            mirror(snapshot)
+        except Exception:
+            pass
 
     def set_emotion(self, emotion: str) -> None:
         with self._lock:
             self.emotion = emotion or "neutral"
+        self._notify_mirror()
 
     def set_state(self, state: str) -> None:
         with self._lock:
             self.state = state or "listening"
+        self._notify_mirror()
 
     def set_viseme(self, phoneme: str, duration: float = 0.1, intensity: float = 1.0) -> None:
         with self._lock:
@@ -59,12 +106,15 @@ class FaceWindow:
                 self._last_viseme_at = time.monotonic()
             elif self.state == "speaking":
                 self.state = "listening"
+        self._notify_mirror()
 
     def set_eye_target(self, target: EyeTarget) -> None:
         with self._lock:
             self.eye_target = target
+        self._notify_mirror()
 
     def step(self) -> bool:
+        """Process input, redraw one frame, and throttle the face to 30 FPS."""
         self._handle_events()
         self._draw()
         self._pygame.display.flip()

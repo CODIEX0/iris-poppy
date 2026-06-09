@@ -1,1 +1,0 @@
-"""Iris camera perception package."""

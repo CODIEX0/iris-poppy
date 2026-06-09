@@ -1,3 +1,5 @@
+"""Check the Poppy/pypot REST endpoints Iris needs for body control."""
+
 from __future__ import annotations
 
 import argparse

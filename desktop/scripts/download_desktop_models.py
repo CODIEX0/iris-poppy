@@ -1,3 +1,5 @@
+"""Download offline STT, TTS, and object-detection assets for Iris Desktop."""
+
 from __future__ import annotations
 
 import os
@@ -18,6 +20,8 @@ VOSK_BETTER_NAME = "vosk-model-en-us-0.22"
 VOSK_BETTER_URL = f"https://alphacephei.com/vosk/models/{VOSK_BETTER_NAME}.zip"
 VOSK_LGRAPH_NAME = "vosk-model-en-us-0.22-lgraph"
 VOSK_LGRAPH_URL = f"https://alphacephei.com/vosk/models/{VOSK_LGRAPH_NAME}.zip"
+WHISPER_MODEL_ID = os.getenv("IRIS_WHISPER_MODEL_ID", "Systran/faster-whisper-small.en")
+WHISPER_MODEL_DIRNAME = os.getenv("IRIS_WHISPER_MODEL_DIR", WHISPER_MODEL_ID.rsplit("/", 1)[-1])
 KOKORO_MODEL_FILE = os.getenv("IRIS_KOKORO_MODEL_FILE", "kokoro-v1.0.onnx")
 KOKORO_MODEL_URL = os.getenv("IRIS_KOKORO_MODEL_URL", "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx")
 KOKORO_VOICES_FILE = os.getenv("IRIS_KOKORO_VOICES_FILE", "voices-v1.0.bin")
@@ -27,10 +31,6 @@ PIPER_VOICES = (
     (
         "en_US-lessac-high.onnx",
         "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/en_US-lessac-high.onnx",
-    ),
-    (
-        "en_US-amy-high.onnx",
-        "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/high/en_US-amy-high.onnx",
     ),
     (
         "en_US-amy-medium.onnx",
@@ -50,12 +50,44 @@ YOLO_LICENSE = "AGPL-3.0"
 def main() -> int:
     model_dir = Path(os.getenv("IRIS_DESKTOP_MODEL_DIR", Path.home() / ".iris" / "models")).expanduser()
     model_dir.mkdir(parents=True, exist_ok=True)
+    download_whisper(model_dir)
     download_vosk(model_dir)
     download_piper(model_dir)
     download_kokoro(model_dir)
     download_object_detector(model_dir)
     print(f"Models are ready under {model_dir}")
     return 0
+
+
+def download_whisper(model_dir: Path) -> None:
+    if os.getenv("IRIS_DOWNLOAD_WHISPER", "1") == "0":
+        return
+    whisper_dir = model_dir / "whisper" / _safe_model_dirname(WHISPER_MODEL_DIRNAME)
+    sentinel_files = ("model.bin", "config.json", "tokenizer.json")
+    if whisper_dir.exists() and any((whisper_dir / name).exists() for name in sentinel_files):
+        print(f"Offline Whisper STT ready: {WHISPER_MODEL_ID} at {whisper_dir}")
+        write_whisper_notice(whisper_dir)
+        return
+    whisper_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        from huggingface_hub import snapshot_download
+    except Exception as exc:
+        print(f"Could not download Whisper STT model because huggingface-hub is unavailable: {exc}")
+        return
+    print(f"Downloading offline Whisper STT model {WHISPER_MODEL_ID}")
+    try:
+        snapshot_download(
+            repo_id=WHISPER_MODEL_ID,
+            local_dir=str(whisper_dir),
+            local_dir_use_symlinks=False,
+            allow_patterns=("*.bin", "*.json", "*.txt", "tokenizer.*", "vocabulary.*", "preprocessor_config.json"),
+        )
+    except Exception as exc:
+        print(f"Could not download optional Whisper STT model {WHISPER_MODEL_ID}: {exc}")
+        print("Iris will keep using Vosk unless a faster-whisper model is staged manually.")
+        return
+    write_whisper_notice(whisper_dir)
+    print(f"Offline Whisper STT ready: {WHISPER_MODEL_ID} at {whisper_dir}")
 
 
 def download_vosk(model_dir: Path) -> None:
@@ -210,10 +242,11 @@ def write_voice_model_notice(piper_dir: Path) -> None:
         "=========================\n\n"
         "Deepgram nova-3 and aura-2-thalia-en are hosted Deepgram cloud models and cannot be downloaded for offline use.\n"
         "When Deepgram is unavailable, Iris uses local open-source fallback models instead:\n"
-        "- Vosk vosk-model-en-us-0.42-gigaspeech for the best offline speech recognition.\n"
-        "- Vosk vosk-model-en-us-0.22 and vosk-model-en-us-0.22-lgraph as fallback recognizers.\n"
+        "- faster-whisper large-v3 for the preferred Deepgram-like offline speech recognizer.\n"
+        "- faster-whisper small.en as a compact Whisper fallback.\n"
+        "- Vosk small, 0.22, 0.22-lgraph, or 0.42-gigaspeech as fallback recognizers when staged locally.\n"
         "- Kokoro 82M with af_bella for the preferred local female voice.\n"
-        "- Piper en_US-lessac-high and en_US-amy-high for high-quality offline fallback voices.\n"
+        "- Piper en_US-lessac-high as a high-quality offline fallback voice.\n"
         "- Piper en_US-amy-medium as a smaller fallback voice.\n\n"
         "Set IRIS_PIPER_VOICE to choose a different local Piper .onnx voice.\n",
         encoding="utf-8",
@@ -234,23 +267,52 @@ def write_kokoro_notice(kokoro_dir: Path) -> None:
     )
 
 
+def write_whisper_notice(whisper_dir: Path) -> None:
+    notice = whisper_dir / "OFFLINE_STT_MODEL.txt"
+    notice.write_text(
+        "Iris offline Whisper STT model\n"
+        "================================\n\n"
+        "Deepgram nova-3 is a hosted Deepgram model and cannot be downloaded for offline use.\n"
+        "Iris uses faster-whisper as the closest practical open-source offline STT substitute.\n"
+        f"Model repo: {WHISPER_MODEL_ID}\n"
+        "Default runtime: CPU int8 through CTranslate2/faster-whisper.\n"
+        "Use --stt-backend whisper to force this recognizer, or --stt-backend auto to prefer it when installed.\n"
+        "For stronger recognition after freeing disk space, set IRIS_WHISPER_MODEL_ID=Systran/faster-whisper-large-v3 and rerun the downloader.\n",
+        encoding="utf-8",
+    )
+
+
+def _safe_model_dirname(value: str) -> str:
+    safe = "".join(char if char.isalnum() or char in {"-", "_", "."} else "_" for char in value.strip())
+    return safe.strip("._") or "faster-whisper-model"
+
+
 def download(url: str, destination: Path) -> None:
     if destination.exists():
         return
     print(f"Downloading {url}")
-    try:
-        urllib.request.urlretrieve(url, destination)
-        return
-    except Exception:
-        if destination.exists():
-            destination.unlink(missing_ok=True)
-        curl = shutil.which("curl") or shutil.which("curl.exe")
-        if curl is None:
-            raise
-        command = [curl, "-L", "--fail", "--retry", "2", "--connect-timeout", "20", "--output", str(destination), url]
+    partial = destination.with_name(f"{destination.name}.part")
+    partial.unlink(missing_ok=True)
+    curl = shutil.which("curl") or shutil.which("curl.exe")
+    if curl is not None:
+        timeout = int(os.getenv("IRIS_DOWNLOAD_TIMEOUT", "1800"))
+        command = [curl, "-L", "--fail", "--retry", "2", "--connect-timeout", "20", "--output", str(partial), url]
         if platform.system().lower() == "windows":
             command.insert(2, "--ssl-no-revoke")
-        subprocess.run(command, check=True, timeout=300)
+        try:
+            subprocess.run(command, check=True, timeout=timeout)
+            partial.replace(destination)
+            return
+        except Exception:
+            partial.unlink(missing_ok=True)
+            raise
+    try:
+        urllib.request.urlretrieve(url, partial)
+        partial.replace(destination)
+        return
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 if __name__ == "__main__":

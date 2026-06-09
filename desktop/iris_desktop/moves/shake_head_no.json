@@ -1,0 +1,60 @@
+{
+  "name": "shake_head_no",
+  "description": "shake head no",
+  "mood": "calm",
+  "duration_s": 1.6471,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "head_z": 0.0,
+        "head_y": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.3,
+      "positions": {
+        "head_z": 21.772396214971284,
+        "head_y": 1.1459155902616465
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.6629,
+      "positions": {
+        "head_z": -21.772396214971284,
+        "head_y": 1.1459155902616465
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.9971,
+      "positions": {
+        "head_z": 18.334649444186343,
+        "head_y": 1.1459155902616465
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.2971,
+      "positions": {
+        "head_z": -16.04281826366305,
+        "head_y": 1.1459155902616465
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.6471,
+      "positions": {
+        "head_z": 0.0,
+        "head_y": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

@@ -1,3 +1,5 @@
+"""Record a short sample and report microphone level plus optional Vosk text."""
+
 from __future__ import annotations
 
 import argparse

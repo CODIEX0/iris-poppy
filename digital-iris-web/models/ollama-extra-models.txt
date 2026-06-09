@@ -1,4 +1,0 @@
-# Optional larger or specialized open-weight models.
-deepseek-r1:8b
-llava:7b
-codellama:7b-instruct

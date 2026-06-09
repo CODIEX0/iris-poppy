@@ -1,0 +1,52 @@
+{
+  "name": "thumbs_up",
+  "description": "thumbs up",
+  "mood": "calm",
+  "duration_s": 2.7188,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0,
+        "r_arm_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.8594,
+      "positions": {
+        "r_shoulder_y": -51.56620156177409,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": -103.13240312354819,
+        "r_arm_z": 68.75493541569878
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.8594,
+      "positions": {
+        "r_shoulder_y": -51.56620156177409,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": -103.13240312354819,
+        "r_arm_z": 68.75493541569878
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 2.7188,
+      "positions": {
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0,
+        "r_arm_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

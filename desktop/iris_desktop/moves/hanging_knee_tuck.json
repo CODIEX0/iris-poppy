@@ -1,0 +1,35 @@
+{
+  "name": "hanging_knee_tuck",
+  "description": "pull both knees up to the chest and slowly extend while hanging off the ground",
+  "mood": "calm",
+  "duration_s": 4.6,
+  "loop": false,
+  "return_to_rest": true,
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {"l_hip_y": 0.0, "l_knee_y": 0.0, "l_ankle_y": 0.0, "r_hip_y": 0.0, "r_knee_y": 0.0, "r_ankle_y": 0.0},
+      "max_speed_dps": 110.0
+    },
+    {
+      "t": 1.4,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 55.0, "l_ankle_y": -16.0, "r_hip_y": -38.0, "r_knee_y": 55.0, "r_ankle_y": -16.0},
+      "max_speed_dps": 110.0
+    },
+    {
+      "t": 2.4,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 55.0, "l_ankle_y": -16.0, "r_hip_y": -38.0, "r_knee_y": 55.0, "r_ankle_y": -16.0},
+      "max_speed_dps": 110.0
+    },
+    {
+      "t": 3.6,
+      "positions": {"l_hip_y": -12.0, "l_knee_y": 18.0, "l_ankle_y": -6.0, "r_hip_y": -12.0, "r_knee_y": 18.0, "r_ankle_y": -6.0},
+      "max_speed_dps": 110.0
+    },
+    {
+      "t": 4.6,
+      "positions": {"l_hip_y": 0.0, "l_knee_y": 0.0, "l_ankle_y": 0.0, "r_hip_y": 0.0, "r_knee_y": 0.0, "r_ankle_y": 0.0},
+      "max_speed_dps": 110.0
+    }
+  ]
+}

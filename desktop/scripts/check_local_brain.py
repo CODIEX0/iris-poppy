@@ -1,3 +1,5 @@
+"""Validate that the configured local Ollama brain can produce a short reply."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check Iris's local Ollama brain.")
-    parser.add_argument("--model", default="qwen2.5:3b")
+    parser.add_argument("--model", default="qwen3.7-max")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=float, default=90.0)
     parser.add_argument("--num-predict", type=int, default=48)

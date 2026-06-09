@@ -1,8 +1,0 @@
-node_modules
-dist
-server-dist
-.env
-.env.local
-npm-debug.log*
-Dockerfile
-compose.yaml

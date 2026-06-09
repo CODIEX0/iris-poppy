@@ -1,1 +1,0 @@
-"""Iris animated face package."""

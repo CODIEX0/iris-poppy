@@ -1,9 +1,0 @@
-# Best practical Ollama models for Digital Iris.
-# qwen2.5:7b is the strongest practical local default currently staged on this device.
-qwen2.5:7b
-qwen2.5:3b
-llama3.2:3b
-llama3.1:8b
-mistral-nemo:latest
-gemma2:9b
-phi3:mini

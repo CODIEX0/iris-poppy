@@ -1,0 +1,82 @@
+{
+  "name": "wake_up",
+  "description": "wake up",
+  "mood": "calm",
+  "duration_s": 1.8803,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "head_y": 0.0,
+        "head_z": 0.0,
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_elbow_y": 0.0,
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.45,
+      "positions": {
+        "head_y": 10.313240312354818,
+        "head_z": -9.167324722093172,
+        "l_shoulder_y": -25.783100780887047,
+        "l_shoulder_x": 12.60507149287811,
+        "l_elbow_y": -45.836623610465864,
+        "r_shoulder_y": -25.783100780887047,
+        "r_shoulder_x": -12.60507149287811,
+        "r_elbow_y": -45.836623610465864
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.85,
+      "positions": {
+        "head_y": -9.167324722093172,
+        "head_z": 9.167324722093172,
+        "l_shoulder_y": -65.89014644004466,
+        "l_shoulder_x": 21.772396214971284,
+        "l_elbow_y": -14.32394487827058,
+        "r_shoulder_y": -65.89014644004466,
+        "r_shoulder_x": -21.772396214971284,
+        "r_elbow_y": -14.32394487827058
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.25,
+      "positions": {
+        "head_y": -10.313240312354818,
+        "head_z": 0.0,
+        "l_shoulder_y": -75.63042895726866,
+        "l_shoulder_x": 26.35605857601787,
+        "l_elbow_y": -10.313240312354818,
+        "r_shoulder_y": -75.63042895726866,
+        "r_shoulder_x": -26.35605857601787,
+        "r_elbow_y": -10.313240312354818
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.8803,
+      "positions": {
+        "head_y": 0.0,
+        "head_z": 0.0,
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_elbow_y": 0.0,
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_elbow_y": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

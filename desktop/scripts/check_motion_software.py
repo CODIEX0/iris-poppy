@@ -1,3 +1,10 @@
+"""Regression checks for Iris body-command routing and motor-safety policy.
+
+Run this after changing movement parsing, generated movement code, body
+capabilities, or move JSON files. It does not contact hardware; it verifies the
+software gates that protect the damaged Poppy spine motors.
+"""
+
 from __future__ import annotations
 
 import compileall
@@ -6,106 +13,156 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_DIR = ROOT / "desktop" / "iris_desktop"
+MOVES_DIR = PACKAGE_DIR / "moves"
+CAPABILITIES_FILE = PACKAGE_DIR / "config" / "body_capabilities.json"
 COMMAND_CASES = {
-    "move autonomously": "autonomous_motion",
-    "move automatically": "autonomous_motion",
-    "move your whole body automatically": "autonomous_whole_body",
-    "walk autonomously": "autonomous_whole_body",
-    "stop autonomous motion": "stop_autonomous_motion",
-    "stop moving by yourself": "stop_autonomous_motion",
-    "walk backward": "walk_backward",
     "open both arms": "pose",
     "lift both hands": "lift_both_arms",
     "set head_z to 20 degrees": "pose",
 }
+BLOCKED_SPINE_COMMANDS = {
+    "walk backward": "walk_backward",
+    "walk forward": "walk_forward",
+    "turn left": "turn_left",
+    "dance": "dance",
+    "take a bow": "bow",
+}
+UNSUPPORTED_AUTONOMY_COMMANDS = (
+    "move autonomously",
+    "move automatically",
+    "move your whole body automatically",
+    "walk autonomously",
+    "stop autonomous motion",
+    "stop moving by yourself",
+)
+DISABLED_MOTORS = {"abs_z", "abs_y", "abs_x", "bust_y", "bust_x"}
 
 
 def main() -> int:
+    """Run every local motion-safety check and print a short status report."""
     _compile_python()
     _check_command_routing()
-    _check_autonomous_plan()
-    _check_removed_poppy_neural_policy()
+    _check_disabled_motors()
+    _check_motion_code_safety()
+    _check_goto_filters_disabled_motors()
     print("motion software checks passed")
     return 0
 
 
 def _compile_python() -> None:
-    paths = [
-        ROOT / "desktop" / "iris_desktop",
-        ROOT / "src" / "iris_brain" / "iris_brain",
-        ROOT / "src" / "iris_motion" / "iris_motion",
-        ROOT / "src" / "iris_orchestrator" / "iris_orchestrator",
-        ROOT / "src" / "iris_bringup" / "launch",
-    ]
-    for path in paths:
-        if not compileall.compile_dir(str(path), quiet=1, force=True):
-            raise RuntimeError(f"Python compile failed: {path.relative_to(ROOT)}")
-        print(f"compile ok: {path.relative_to(ROOT)}")
+    if not compileall.compile_dir(str(PACKAGE_DIR), quiet=1, force=True):
+        raise RuntimeError(f"Python compile failed: {PACKAGE_DIR.relative_to(ROOT)}")
+    print(f"compile ok: {PACKAGE_DIR.relative_to(ROOT)}")
 
 
 def _check_command_routing() -> None:
+    """Make sure spoken commands route to safe moves or intentional blocks."""
     sys.path.insert(0, str(ROOT / "desktop"))
-    sys.path.insert(0, str(ROOT / "src" / "iris_brain"))
-    from iris_desktop.body import detect_body_command as detect_desktop
-    from iris_brain.body_commands import detect_body_command as detect_ros
+    from iris_desktop.body import SPINE_DEPENDENT_GESTURES, detect_body_command
 
-    moves_dir = ROOT / "src" / "iris_motion" / "moves"
-    capabilities_file = ROOT / "src" / "iris_motion" / "config" / "body_capabilities.json"
-    for label, detector in (("desktop", detect_desktop), ("ros", detect_ros)):
-        for text, expected in COMMAND_CASES.items():
-            command = detector(text, moves_dir, capabilities_file)
-            actual = command.name if command else None
-            if actual != expected:
-                raise RuntimeError(f"{label} command route failed: {text!r} -> {actual!r}, expected {expected!r}")
-        print(f"command routing ok: {label}")
+    for text, expected in COMMAND_CASES.items():
+        command = detect_body_command(text, MOVES_DIR, CAPABILITIES_FILE)
+        actual = command.name if command else None
+        if actual != expected:
+            raise RuntimeError(f"command route failed: {text!r} -> {actual!r}, expected {expected!r}")
+    for text, expected in BLOCKED_SPINE_COMMANDS.items():
+        command = detect_body_command(text, MOVES_DIR, CAPABILITIES_FILE)
+        actual = command.name if command else None
+        if actual != expected or actual not in SPINE_DEPENDENT_GESTURES:
+            raise RuntimeError(f"spine command should route to a blocked move: {text!r} -> {actual!r}")
+    for text in UNSUPPORTED_AUTONOMY_COMMANDS:
+        command = detect_body_command(text, MOVES_DIR, CAPABILITIES_FILE)
+        if command is not None:
+            raise RuntimeError(f"autonomous command should not route anymore: {text!r} -> {command.name!r}")
+    print("command routing ok: desktop")
 
 
-def _check_autonomous_plan() -> None:
+def _check_disabled_motors() -> None:
+    """Verify damaged spine motors are disabled and absent from the capabilities."""
+    import json
+
     sys.path.insert(0, str(ROOT / "desktop"))
-    from iris_desktop.body import _autonomous_motion_plan
+    from iris_desktop.robot_config import disabled_motors
 
-    capabilities_file = ROOT / "src" / "iris_motion" / "config" / "body_capabilities.json"
-    motors = {
-        "head_z",
-        "head_y",
-        "abs_x",
-        "bust_x",
-        "l_shoulder_y",
-        "r_shoulder_y",
-        "l_hip_y",
-        "r_hip_y",
-        "l_knee_y",
-        "r_knee_y",
-    }
-    upper = _autonomous_motion_plan(capabilities_file, motors, whole_body=False)
-    whole = _autonomous_motion_plan(capabilities_file, motors, whole_body=True)
-    if not upper or len(whole) <= len(upper):
-        raise RuntimeError(f"Autonomous plan sizes look wrong: upper={len(upper)} whole={len(whole)}")
+    disabled = disabled_motors()
+    missing = DISABLED_MOTORS - set(disabled)
+    if missing:
+        raise RuntimeError(f"damaged motors not disabled: {sorted(missing)}")
 
-    node_source = (ROOT / "src" / "iris_motion" / "iris_motion" / "autonomous_motion_node.py").read_text(encoding="utf-8")
-    if "plan = self._whole_plan if self.whole_body and not use_walker else self._upper_plan" not in node_source:
-        raise RuntimeError("Whole-body autonomy can conflict with the walker pose stream")
-    print(f"autonomous plans ok: upper={len(upper)} whole={len(whole)}")
+    capabilities = json.loads(CAPABILITIES_FILE.read_text(encoding="utf-8"))
+    joints = set(capabilities.get("joints", {}))
+    leaked = joints & DISABLED_MOTORS
+    if leaked:
+        raise RuntimeError(f"damaged motors still present in capabilities joints: {sorted(leaked)}")
+    if "torso" in capabilities.get("body_parts", {}):
+        raise RuntimeError("torso body part should be removed for the damaged spine")
+
+    leftover = sorted(
+        path.name
+        for path in MOVES_DIR.glob("*.json")
+        if any(motor in path.read_text(encoding="utf-8") for motor in DISABLED_MOTORS)
+    )
+    if leftover:
+        raise RuntimeError(f"recorded moves still reference damaged motors: {leftover}")
+    print(f"damaged-motor safety ok: {sorted(disabled)}")
 
 
-def _check_removed_poppy_neural_policy() -> None:
-    forbidden = ("neural_policy", "neural_motion", "use_neural_motion", "neural_enable")
-    files = [ROOT / "README.md"]
-    files.extend((ROOT / "src").rglob("*"))
-    files.extend((ROOT / "desktop").rglob("*"))
-    for path in files:
-        if path == Path(__file__).resolve():
-            continue
-        if not path.is_file() or path.suffix.lower() in {".pyc", ".png", ".jpg", ".jpeg", ".gif", ".webp"}:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        for token in forbidden:
-            if token in text:
-                raise RuntimeError(f"Found removed Poppy neural policy token {token!r} in {path.relative_to(ROOT)}")
-    print("removed Poppy neural policy references ok")
+def _check_motion_code_safety() -> None:
+    sys.path.insert(0, str(ROOT / "desktop"))
+    try:
+        from iris_desktop.movement_code import ALLOWED_METHODS, _parse_motion_code
+    except ModuleNotFoundError as exc:
+        if exc.name != "httpx":
+            raise
+        source = (PACKAGE_DIR / "movement_code.py").read_text(encoding="utf-8")
+        if "start_autonomy" in source or "stop_autonomy" in source:
+            raise RuntimeError("movement code source still references autonomy methods") from exc
+        print("movement code safety ok: autonomy methods absent (httpx not installed for parser import)")
+        return
+
+    forbidden = {"start_autonomy", "stop_autonomy"}
+    if forbidden & ALLOWED_METHODS:
+        raise RuntimeError(f"autonomy methods still allowed in movement code: {sorted(forbidden & ALLOWED_METHODS)}")
+    try:
+        _parse_motion_code("motion.start_autonomy()", (), {"joints": {"head_y": {"min": -0.4, "max": 0.4}}})
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("movement code parser accepted motion.start_autonomy()")
+    print("movement code safety ok: autonomy rejected")
+
+
+def _check_goto_filters_disabled_motors() -> None:
+    sys.path.insert(0, str(ROOT / "desktop"))
+    from iris_desktop.body import RestPoppyBodyController
+
+    controller = object.__new__(RestPoppyBodyController)
+    controller.motor_names = {"abs_y", "head_y"}
+    controller.disabled_motors = frozenset({"abs_y"})
+    controller._enabled_motors = set()
+    controller.torque_limit_pct = 40.0
+
+    posts: list[tuple[str, object]] = []
+    enabled: list[str] = []
+
+    def fake_post(path: str, payload: object, quiet: bool = False) -> None:
+        posts.append((path, payload))
+
+    def fake_enable(name: str) -> None:
+        enabled.append(name)
+
+    controller._post = fake_post
+    controller._enable_motor = fake_enable
+
+    controller.goto_degrees(["abs_y", "head_y"], [12.0, 6.0], 0.3)
+    goto_posts = [payload for path, payload in posts if path == "/motors/goto.json"]
+    if not goto_posts:
+        raise RuntimeError("goto_degrees did not post the safe motor target")
+    motors = goto_posts[-1].get("motors") if isinstance(goto_posts[-1], dict) else None
+    if motors != ["head_y"] or enabled != ["head_y"]:
+        raise RuntimeError(f"disabled motor filter failed: motors={motors!r}, enabled={enabled!r}")
+    print("disabled-motor goto filter ok")
 
 
 if __name__ == "__main__":

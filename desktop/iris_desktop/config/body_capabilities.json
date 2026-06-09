@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "movement_verbs": [
+    "move",
+    "turn",
+    "rotate",
+    "raise",
+    "lift",
+    "lower",
+    "bend",
+    "straighten",
+    "extend",
+    "look",
+    "tilt",
+    "swing",
+    "open",
+    "close",
+    "set",
+    "point"
+  ],
+  "direction_aliases": {
+    "up": ["up", "raise", "raised", "lift", "lifted", "higher"],
+    "down": ["down", "lower", "lowered"],
+    "left": ["left"],
+    "right": ["right"],
+    "forward": ["forward", "front", "ahead"],
+    "back": ["back", "backward", "backwards"],
+    "open": ["open", "out", "outward", "wide"],
+    "close": ["close", "in", "inward"],
+    "bend": ["bend", "bent", "curl"],
+    "straight": ["straight", "straighten", "extend", "extended"],
+    "center": ["center", "centre", "middle", "neutral", "home"]
+  },
+  "joints": {
+    "l_hip_x": {"aliases": ["left hip roll", "left hip side", "l hip x"], "min": -0.55, "max": 0.55},
+    "l_hip_z": {"aliases": ["left hip yaw", "left hip twist", "l hip z"], "min": -0.65, "max": 0.65},
+    "l_hip_y": {"aliases": ["left hip pitch", "left hip", "l hip y"], "min": -0.75, "max": 0.75},
+    "l_knee_y": {"aliases": ["left knee", "left knee pitch", "l knee y"], "min": -0.05, "max": 1.05},
+    "l_ankle_y": {"aliases": ["left ankle", "left foot pitch", "l ankle y"], "min": -0.55, "max": 0.55},
+    "r_hip_x": {"aliases": ["right hip roll", "right hip side", "r hip x"], "min": -0.55, "max": 0.55},
+    "r_hip_z": {"aliases": ["right hip yaw", "right hip twist", "r hip z"], "min": -0.65, "max": 0.65},
+    "r_hip_y": {"aliases": ["right hip pitch", "right hip", "r hip y"], "min": -0.75, "max": 0.75},
+    "r_knee_y": {"aliases": ["right knee", "right knee pitch", "r knee y"], "min": -0.05, "max": 1.05},
+    "r_ankle_y": {"aliases": ["right ankle", "right foot pitch", "r ankle y"], "min": -0.55, "max": 0.55},
+    "head_z": {"aliases": ["head yaw", "head turn", "neck yaw", "head z"], "min": -0.8, "max": 0.8},
+    "head_y": {"aliases": ["head pitch", "neck pitch", "head y"], "min": -0.45, "max": 0.45},
+    "l_shoulder_y": {"aliases": ["left shoulder pitch", "left shoulder", "l shoulder y"], "min": -1.65, "max": 0.65},
+    "l_shoulder_x": {"aliases": ["left shoulder roll", "left arm side", "l shoulder x"], "min": -0.55, "max": 0.9},
+    "l_arm_z": {"aliases": ["left arm twist", "left upper arm twist", "l arm z"], "min": -1.25, "max": 1.25},
+    "l_elbow_y": {"aliases": ["left elbow", "left elbow pitch", "l elbow y"], "min": -1.8, "max": 0.15},
+    "r_shoulder_y": {"aliases": ["right shoulder pitch", "right shoulder", "r shoulder y"], "min": -1.65, "max": 0.65},
+    "r_shoulder_x": {"aliases": ["right shoulder roll", "right arm side", "r shoulder x"], "min": -0.9, "max": 0.55},
+    "r_arm_z": {"aliases": ["right arm twist", "right upper arm twist", "r arm z"], "min": -1.25, "max": 1.25},
+    "r_elbow_y": {"aliases": ["right elbow", "right elbow pitch", "r elbow y"], "min": -1.8, "max": 0.15}
+  },
+  "body_parts": {
+    "head": {
+      "aliases": ["head", "neck", "face"],
+      "directions": {
+        "left": {"head_z": 0.32},
+        "right": {"head_z": -0.32},
+        "up": {"head_y": -0.18},
+        "down": {"head_y": 0.18},
+        "center": {"head_y": 0.0, "head_z": 0.0}
+      }
+    },
+    "left_arm": {
+      "aliases": ["left arm", "left hand"],
+      "directions": {
+        "up": {"l_shoulder_y": -1.05, "l_elbow_y": -0.45},
+        "down": {"l_shoulder_y": 0.0, "l_shoulder_x": 0.0, "l_arm_z": 0.0, "l_elbow_y": 0.0},
+        "open": {"l_shoulder_x": 0.45, "l_shoulder_y": -0.55},
+        "close": {"l_shoulder_x": 0.0, "l_shoulder_y": -0.2},
+        "forward": {"l_shoulder_y": -0.65, "l_elbow_y": -0.2},
+        "back": {"l_shoulder_y": 0.25, "l_elbow_y": 0.0}
+      }
+    },
+    "right_arm": {
+      "aliases": ["right arm", "right hand"],
+      "directions": {
+        "up": {"r_shoulder_y": -1.05, "r_elbow_y": -0.45},
+        "down": {"r_shoulder_y": 0.0, "r_shoulder_x": 0.0, "r_arm_z": 0.0, "r_elbow_y": 0.0},
+        "open": {"r_shoulder_x": -0.45, "r_shoulder_y": -0.55},
+        "close": {"r_shoulder_x": 0.0, "r_shoulder_y": -0.2},
+        "forward": {"r_shoulder_y": -0.65, "r_elbow_y": -0.2},
+        "back": {"r_shoulder_y": 0.25, "r_elbow_y": 0.0}
+      }
+    },
+    "both_arms": {
+      "aliases": ["both arms", "both hands", "arms", "hands"],
+      "directions": {
+        "up": {"l_shoulder_y": -1.05, "l_elbow_y": -0.45, "r_shoulder_y": -1.05, "r_elbow_y": -0.45},
+        "down": {"l_shoulder_y": 0.0, "l_shoulder_x": 0.0, "l_arm_z": 0.0, "l_elbow_y": 0.0, "r_shoulder_y": 0.0, "r_shoulder_x": 0.0, "r_arm_z": 0.0, "r_elbow_y": 0.0},
+        "open": {"l_shoulder_x": 0.45, "r_shoulder_x": -0.45, "l_shoulder_y": -0.45, "r_shoulder_y": -0.45},
+        "close": {"l_shoulder_x": 0.0, "r_shoulder_x": 0.0, "l_shoulder_y": -0.15, "r_shoulder_y": -0.15},
+        "forward": {"l_shoulder_y": -0.65, "r_shoulder_y": -0.65, "l_elbow_y": -0.2, "r_elbow_y": -0.2}
+      }
+    },
+    "left_elbow": {
+      "aliases": ["left elbow"],
+      "directions": {
+        "bend": {"l_elbow_y": -1.25},
+        "straight": {"l_elbow_y": 0.0},
+        "up": {"l_elbow_y": -0.8},
+        "down": {"l_elbow_y": 0.0}
+      }
+    },
+    "right_elbow": {
+      "aliases": ["right elbow"],
+      "directions": {
+        "bend": {"r_elbow_y": -1.25},
+        "straight": {"r_elbow_y": 0.0},
+        "up": {"r_elbow_y": -0.8},
+        "down": {"r_elbow_y": 0.0}
+      }
+    },
+    "left_leg": {
+      "aliases": ["left leg", "left foot"],
+      "directions": {
+        "up": {"l_hip_y": -0.22, "l_knee_y": 0.45, "l_ankle_y": -0.16},
+        "down": {"l_hip_y": 0.0, "l_knee_y": 0.0, "l_ankle_y": 0.0},
+        "forward": {"l_hip_y": -0.24, "l_knee_y": 0.18},
+        "back": {"l_hip_y": 0.18, "l_knee_y": 0.0},
+        "open": {"l_hip_x": 0.18},
+        "close": {"l_hip_x": 0.0}
+      }
+    },
+    "right_leg": {
+      "aliases": ["right leg", "right foot"],
+      "directions": {
+        "up": {"r_hip_y": -0.22, "r_knee_y": 0.45, "r_ankle_y": -0.16},
+        "down": {"r_hip_y": 0.0, "r_knee_y": 0.0, "r_ankle_y": 0.0},
+        "forward": {"r_hip_y": -0.24, "r_knee_y": 0.18},
+        "back": {"r_hip_y": 0.18, "r_knee_y": 0.0},
+        "open": {"r_hip_x": -0.18},
+        "close": {"r_hip_x": 0.0}
+      }
+    },
+    "left_knee": {
+      "aliases": ["left knee"],
+      "directions": {
+        "bend": {"l_knee_y": 0.75},
+        "straight": {"l_knee_y": 0.0}
+      }
+    },
+    "right_knee": {
+      "aliases": ["right knee"],
+      "directions": {
+        "bend": {"r_knee_y": 0.75},
+        "straight": {"r_knee_y": 0.0}
+      }
+    }
+  }
+}

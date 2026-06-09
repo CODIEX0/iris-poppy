@@ -1,3 +1,10 @@
+"""Inspect and optionally clear safe-compliance on selected Poppy motors.
+
+This helper is for manual bring-up/debugging of the Poppy REST API. It touches
+only the motors listed in ``motors`` and should be used carefully while the robot
+is supported.
+"""
+
 import urllib.request
 import json
 

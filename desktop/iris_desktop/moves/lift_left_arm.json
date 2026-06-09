@@ -1,0 +1,56 @@
+{
+  "name": "lift_left_arm",
+  "description": "lift left arm",
+  "mood": "calm",
+  "duration_s": 1.9936,
+  "loop": false,
+  "return_to_rest": true,
+  "migrated_from": "legacy",
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_elbow_y": 0.0,
+        "l_arm_z": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.5968,
+      "positions": {
+        "l_shoulder_y": -71.6197243913529,
+        "l_shoulder_x": 14.32394487827058,
+        "l_elbow_y": -42.97183463481174,
+        "l_arm_z": -10.313240312354818,
+        "head_z": -4.583662361046586
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.3968,
+      "positions": {
+        "l_shoulder_y": -71.6197243913529,
+        "l_shoulder_x": 14.32394487827058,
+        "l_elbow_y": -42.97183463481174,
+        "l_arm_z": -10.313240312354818,
+        "head_z": -4.583662361046586
+      },
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.9936,
+      "positions": {
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_elbow_y": 0.0,
+        "l_arm_z": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 120.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

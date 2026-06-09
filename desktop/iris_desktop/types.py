@@ -1,3 +1,5 @@
+"""Small dataclasses shared between face, voice, vision, and app orchestration."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

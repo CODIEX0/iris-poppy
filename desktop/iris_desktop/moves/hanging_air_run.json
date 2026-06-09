@@ -1,0 +1,60 @@
+{
+  "name": "hanging_air_run",
+  "description": "run in the air with high alternating knees while hanging off the ground",
+  "mood": "excited",
+  "duration_s": 5.0,
+  "loop": false,
+  "return_to_rest": true,
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {"l_hip_y": 0.0, "l_knee_y": 0.0, "r_hip_y": 0.0, "r_knee_y": 0.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 0.5,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 50.0, "r_hip_y": 14.0, "r_knee_y": 4.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.0,
+      "positions": {"l_hip_y": 14.0, "l_knee_y": 4.0, "r_hip_y": -38.0, "r_knee_y": 50.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 1.5,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 50.0, "r_hip_y": 14.0, "r_knee_y": 4.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 2.0,
+      "positions": {"l_hip_y": 14.0, "l_knee_y": 4.0, "r_hip_y": -38.0, "r_knee_y": 50.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 2.5,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 50.0, "r_hip_y": 14.0, "r_knee_y": 4.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 3.0,
+      "positions": {"l_hip_y": 14.0, "l_knee_y": 4.0, "r_hip_y": -38.0, "r_knee_y": 50.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 3.5,
+      "positions": {"l_hip_y": -38.0, "l_knee_y": 50.0, "r_hip_y": 14.0, "r_knee_y": 4.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 4.0,
+      "positions": {"l_hip_y": 14.0, "l_knee_y": 4.0, "r_hip_y": -38.0, "r_knee_y": 50.0},
+      "max_speed_dps": 120.0
+    },
+    {
+      "t": 5.0,
+      "positions": {"l_hip_y": 0.0, "l_knee_y": 0.0, "r_hip_y": 0.0, "r_knee_y": 0.0},
+      "max_speed_dps": 120.0
+    }
+  ]
+}

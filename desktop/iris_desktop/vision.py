@@ -1,3 +1,10 @@
+"""Camera capture, object detection, scene summaries, and eye targets.
+
+``CameraTracker`` hides the differences between a USB camera, Raspberry Pi
+camera, Poppy REST camera frames, and simulation. It produces both a simple eye
+target for the face and richer scene context for the brain/Deepgram prompts.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -72,6 +79,8 @@ PROMPT_EXCLUDED_OBJECT_LABELS = {"face", "profile_face", "upper_body", "full_bod
 
 
 class CameraTracker:
+    """Background camera reader plus lightweight perception pipeline."""
+
     def __init__(
         self,
         camera_index: int = 0,
@@ -161,6 +170,11 @@ class CameraTracker:
         self._state_lock = threading.RLock()
         self._background_stop = threading.Event()
         self._background_thread: Optional[threading.Thread] = None
+        self._frame_count = 0
+        self._dropped_frames = 0
+        self._last_frame_at = 0.0
+        self._fps_estimate = 0.0
+        self._last_analysis_ms = 0.0
         if not simulate:
             self._open(camera_index)
         if self.simulate:
@@ -187,6 +201,14 @@ class CameraTracker:
         self._background_thread.start()
         print(f"Camera tracking background loop: {rate_hz:.1f} Hz")
         return True
+
+    def stop_background(self, timeout: float = 1.0) -> None:
+        """Signal the background tracking loop to stop and join its thread."""
+        self._background_stop.set()
+        thread = self._background_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(0.0, timeout))
+        self._background_thread = None
 
     def _background_loop(self, rate_hz: float) -> None:
         period = 1.0 / max(0.5, rate_hz)
@@ -254,11 +276,14 @@ class CameraTracker:
         summary = self.describe_scene()
         scene = self.scene
         named_objects = [item for item in scene.objects if item.label not in PROMPT_EXCLUDED_OBJECT_LABELS]
-        object_text = ", ".join(_format_detection_detail(item) for item in named_objects[:4]) or "no named objects"
+        object_text = ", ".join(_format_detection_detail(item) for item in named_objects[:8]) or "no named objects in the current YOLO/OpenCV frame"
         generic_text = f"{scene.nearby_object_count} nearby unknown regions" if scene.nearby_object_count else "no clear nearby unknown regions"
         safety = _scene_safety_cues(scene.objects, scene.motion_level)
         light = "bright" if scene.brightness > 0.62 else "dim" if scene.brightness < 0.28 else "moderate"
         motion = "high" if scene.motion_level > 0.12 else "some" if scene.motion_level > 0.035 else "low"
+        detector = self._object_detector_name if self._object_detector_name != "none" else "no object detector loaded"
+        detector_status = "YOLO live preview detections" if self._object_detector_kind == "yolo" else "OpenCV camera detections"
+        frame_age = max(0.0, time.monotonic() - self._last_detection_at) if self._last_detection_at else 0.0
         self._vision_ai.describe_in_background(self._latest_frame_jpeg(), user_text, summary)
         ai_result = self._vision_ai.cached_result()
         if self._vision_ai.cached_result_is_recent():
@@ -268,7 +293,8 @@ class CameraTracker:
         else:
             ai_text = "disabled"
         return (
-            "LIVE CAMERA SNAPSHOT. "
+            "LIVE CAMERA SNAPSHOT FROM THE SAME CAMERA PREVIEW WINDOW. "
+            f"Detector: {detector} ({detector_status}), latest frame age about {frame_age:.1f}s. "
             f"Summary: {summary}. "
             f"People: faces={scene.face_count}, bodies={scene.body_count}, people={scene.people_count}, hands={scene.hand_count}. "
             f"Light={light}, motion={motion}. "
@@ -276,7 +302,8 @@ class CameraTracker:
             f"Safety cues: {safety}. "
             f"AI vision: {ai_text}. "
             "If faces, bodies, or people are greater than zero, say that a person or face is visible and do not deny seeing the user. "
-            "Answer the user's vision question only from this snapshot. If the object is not visible or uncertain, say you are unsure."
+            "Answer the user's vision question only from this live snapshot, the YOLO detections, and the AI vision description. "
+            "If the object is not visible or uncertain, say you are unsure."
         )
 
     def _open(self, camera_index: int) -> None:
@@ -493,11 +520,13 @@ class CameraTracker:
         self._last_detection_at = now
         frame = self._read_frame()
         if frame is None:
+            self._dropped_frames += 1
             target = self._settle_to_center()
             self._set_state(target, VisionScene(summary="camera frame unavailable"))
             return target
         frame = self._apply_camera_transform(frame)
         self._set_latest_frame(frame)
+        self._record_frame_stats(now)
         height, width = frame.shape[:2]
         gray = self._frame_to_gray(frame)
         face_rects = self._detect_cascade_rects("face", gray, min_size=(60, 60))
@@ -511,7 +540,28 @@ class CameraTracker:
         target = EyeTarget((left + box_width * 0.5) / width, (top + box_height * 0.45) / height)
         target = self._smooth(target)
         self._set_state(target, scene)
+        self._last_analysis_ms = (time.monotonic() - now) * 1000.0
         return target
+
+    def _record_frame_stats(self, now: float) -> None:
+        self._frame_count += 1
+        if self._last_frame_at > 0.0:
+            delta = now - self._last_frame_at
+            if delta > 0:
+                instant_fps = 1.0 / delta
+                # Exponential moving average keeps the estimate smooth and cheap.
+                self._fps_estimate = instant_fps if self._fps_estimate <= 0 else (self._fps_estimate * 0.8 + instant_fps * 0.2)
+        self._last_frame_at = now
+
+    def camera_stats(self) -> dict[str, float]:
+        """Return live camera throughput stats for diagnostics/status reporting."""
+        with self._state_lock:
+            return {
+                "fps": round(self._fps_estimate, 1),
+                "frames": float(self._frame_count),
+                "dropped": float(self._dropped_frames),
+                "analysis_ms": round(self._last_analysis_ms, 1),
+            }
 
     def _set_state(self, target: EyeTarget, scene: VisionScene) -> None:
         with self._state_lock:
@@ -720,6 +770,8 @@ class CameraTracker:
             self._roboflow_last_error = ""
         except Exception as exc:
             message = str(exc)
+            if self.roboflow_api_key:
+                message = message.replace(self.roboflow_api_key, "***")
             if message != self._roboflow_last_error and self.object_detection == "on":
                 print(f"Roboflow Universe object recognition unavailable: {message}")
             self._roboflow_last_error = message
@@ -1164,6 +1216,8 @@ class CameraTracker:
 
 
 class HttpCameraSource:
+    """Read still frames or stream frames from a Poppy/HTTP camera endpoint."""
+
     def __init__(self, url: str, width: int, height: int, timeout: float, cv2_module: Any, poppy_rest: bool = False) -> None:
         self.url = (url or "").strip().rstrip("/")
         self.width = int(width)

@@ -5,11 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "iris-desktop"
 version = "0.1.0"
-description = "Cross-platform Iris voice, mic, camera, and face runtime"
+description = "Iris desktop voice, vision, brain, face, and Poppy REST runtime"
 requires-python = ">=3.10"
 
 [project.scripts]
 iris-desktop = "iris_desktop.app:main"
+iris-face-mirror = "iris_desktop.face_mirror:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+iris_desktop = ["moves/*.json", "config/*.json"]
