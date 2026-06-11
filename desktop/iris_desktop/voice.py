@@ -663,6 +663,15 @@ def _selected_input_device_label(sounddevice, device) -> str:
 def _apply_int16_gain(data: bytes, gain: float) -> bytes:
     if not data or abs(gain - 1.0) < 0.01:
         return data
+    try:
+        # Fast path: this runs for every microphone block, so vectorize when
+        # numpy is available (it is already required by the Whisper STT path).
+        import numpy as np
+
+        samples = np.frombuffer(data, dtype="<i2").astype(np.float64) * gain
+        return np.clip(np.rint(samples), -32768, 32767).astype("<i2").tobytes()
+    except ImportError:
+        pass
     samples = array("h")
     samples.frombytes(data)
     if sys.byteorder != "little":
@@ -678,6 +687,15 @@ def _apply_int16_gain(data: bytes, gain: float) -> bytes:
 def _int16_audio_stats(data: bytes) -> tuple[float, int]:
     if not data:
         return 0.0, 0
+    try:
+        import numpy as np
+
+        samples = np.frombuffer(data, dtype="<i2").astype(np.float64)
+        if samples.size == 0:
+            return 0.0, 0
+        return float(np.sqrt(np.mean(samples * samples))), int(np.max(np.abs(samples)))
+    except ImportError:
+        pass
     samples = array("h")
     samples.frombytes(data)
     if sys.byteorder != "little":

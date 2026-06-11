@@ -138,10 +138,15 @@ def _check_goto_filters_disabled_motors() -> None:
     from iris_desktop.body import RestPoppyBodyController
 
     controller = object.__new__(RestPoppyBodyController)
-    controller.motor_names = {"abs_y", "head_y"}
+    controller.motor_names = {"abs_y", "head_y", "r_shoulder_y"}
     controller.disabled_motors = frozenset({"abs_y"})
     controller._enabled_motors = set()
     controller.torque_limit_pct = 40.0
+    controller._critical_motors = {"r_shoulder_y"}
+    controller._joint_limits_deg = {"head_y": (-20.0, 20.0)}
+    controller._rest_pose_deg = {"head_y": 0.0}
+    controller._last_commanded_deg = {"head_y": 0.0}
+    controller._limit_warn_at = {}
 
     posts: list[tuple[str, object]] = []
     enabled: list[str] = []
@@ -154,15 +159,26 @@ def _check_goto_filters_disabled_motors() -> None:
 
     controller._post = fake_post
     controller._enable_motor = fake_enable
+    controller._present_positions = lambda names: {}
 
-    controller.goto_degrees(["abs_y", "head_y"], [12.0, 6.0], 0.3)
+    # Damaged (abs_y) and overheated (r_shoulder_y) motors must be dropped, and
+    # the wild 500-degree target must be clamped into the joint limits.
+    controller.goto_degrees(["abs_y", "head_y", "r_shoulder_y"], [12.0, 500.0, 30.0], 0.05)
     goto_posts = [payload for path, payload in posts if path == "/motors/goto.json"]
     if not goto_posts:
         raise RuntimeError("goto_degrees did not post the safe motor target")
-    motors = goto_posts[-1].get("motors") if isinstance(goto_posts[-1], dict) else None
+    payload = goto_posts[-1]
+    motors = payload.get("motors") if isinstance(payload, dict) else None
     if motors != ["head_y"] or enabled != ["head_y"]:
         raise RuntimeError(f"disabled motor filter failed: motors={motors!r}, enabled={enabled!r}")
+    positions = payload.get("positions")
+    if positions != [20.0]:
+        raise RuntimeError(f"joint limit clamp failed: positions={positions!r}")
+    duration = float(payload.get("duration", "0"))
+    if duration < 20.0 / 120.0 - 1e-6:
+        raise RuntimeError(f"speed cap failed: a 20 deg move was allowed in {duration:.3f}s")
     print("disabled-motor goto filter ok")
+    print(f"goto safety gate ok: clamp to 20.0 deg, duration {duration:.3f}s, hot motor skipped")
 
 
 if __name__ == "__main__":

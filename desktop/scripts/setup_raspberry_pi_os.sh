@@ -31,8 +31,39 @@ python -m pip install -r desktop/requirements-pi-os.txt
 python -m pip install -e desktop
 python desktop/scripts/download_desktop_models.py
 
+# Install the face-mirror systemd service so the robot head face starts on
+# boot and is always listening when the desktop app connects.
+# Skip with IRIS_INSTALL_FACE_MIRROR_SERVICE=0.
+if [ "${IRIS_INSTALL_FACE_MIRROR_SERVICE:-1}" != "0" ]; then
+  FACE_MIRROR_BIN="$ROOT/.venv/bin/iris-face-mirror"
+  SERVICE_USER="${SUDO_USER:-$USER}"
+  sudo tee /etc/systemd/system/iris-face-mirror.service > /dev/null <<SERVICE
+[Unit]
+Description=Iris face mirror (robot head screen)
+After=graphical.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SERVICE_USER
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/$SERVICE_USER/.Xauthority
+ExecStart=$FACE_MIRROR_BIN --serve --fullscreen
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target
+SERVICE
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now iris-face-mirror.service || true
+  echo "Face mirror service installed: sudo systemctl status iris-face-mirror"
+fi
+
 echo
 echo "Iris desktop is ready."
+echo "Robot head face: the iris-face-mirror service now starts on boot; check it with sudo systemctl status iris-face-mirror"
+echo "Manual face mirror run: iris-face-mirror --serve --fullscreen"
 echo "Offline Qwen 3 brain: ollama pull qwen3:8b"
 echo "Offline Qwen max profile: use --ollama-model qwen3.7-max, or --ollama-model qwen3-7b-max for the faster 7B-class profile"
 echo "Offline lightweight fallback brain: ollama pull qwen2.5:3b"

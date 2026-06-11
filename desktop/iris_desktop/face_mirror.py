@@ -26,20 +26,36 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Optional
+from typing import Callable, Optional
 
 DEFAULT_PORT = 8089
 DEFAULT_PATH = "/face"
 
 
 class FaceMirrorClient:
-    """Forward face-state snapshots from the desktop to the robot Pi screen."""
+    """Forward face-state snapshots from the desktop to the robot Pi screen.
 
-    def __init__(self, url: str, *, min_interval: float = 0.05, timeout: float = 1.0, heartbeat: float = 2.0) -> None:
-        self.url = url
+    The client never gives up: it keeps retrying in the background (heartbeat)
+    so the robot head face appears as soon as the Pi mirror server is
+    reachable, even if it starts after the desktop app. When ``url_provider``
+    is given it is consulted before every send so the mirror follows the host
+    the Poppy REST body actually connected to (not just the configured one).
+    """
+
+    def __init__(
+        self,
+        url: str = "",
+        *,
+        url_provider: Optional[Callable[[], str]] = None,
+        min_interval: float = 0.05,
+        timeout: float = 1.0,
+        heartbeat: float = 2.0,
+    ) -> None:
+        self._configured_url = (url or "").strip()
+        self._url_provider = url_provider
         self.min_interval = max(0.0, min_interval)
         self.timeout = max(0.2, timeout)
-        self.heartbeat = max(0.0, heartbeat)
+        self.heartbeat = max(0.5, heartbeat) if heartbeat > 0 else 0.0
         self.status = "face mirror: idle"
         self._latest: Optional[dict] = None
         self._last_snapshot: Optional[dict] = None
@@ -47,9 +63,15 @@ class FaceMirrorClient:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._last_sent_at = 0.0
-        self._ever_ok = False
+        self._active_url = ""
+        self._reachable: Optional[bool] = None
         self._thread = threading.Thread(target=self._loop, name="face-mirror", daemon=True)
         self._thread.start()
+
+    @property
+    def url(self) -> str:
+        """The endpoint currently being targeted (kept for status displays)."""
+        return self._active_url or self._target_url()
 
     def send(self, snapshot: dict) -> None:
         with self._lock:
@@ -62,6 +84,17 @@ class FaceMirrorClient:
         self._wake.set()
         self._thread.join(timeout=1.0)
 
+    def _target_url(self) -> str:
+        """Resolve where to send the face right now (provider wins)."""
+        if self._url_provider is not None:
+            try:
+                provided = (self._url_provider() or "").strip()
+            except Exception:
+                provided = ""
+            if provided:
+                return provided
+        return self._configured_url
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             timeout = self.heartbeat if self.heartbeat > 0 else 0.5
@@ -72,22 +105,35 @@ class FaceMirrorClient:
             wait = self.min_interval - (time.monotonic() - self._last_sent_at)
             if wait > 0:
                 time.sleep(wait)
+            url = self._target_url()
+            if not url:
+                self.status = "face mirror: waiting for a robot address"
+                continue
+            if url != self._active_url:
+                # The body connected (or moved) to a different host: retarget
+                # and push the current face immediately.
+                self._active_url = url
+                self._reachable = None
+                with self._lock:
+                    if self._latest is None:
+                        self._latest = self._last_snapshot
             with self._lock:
                 snapshot = self._latest
                 self._latest = None
-                # When idle, periodically re-send the last state so a Pi screen
-                # that started or reconnected after us still syncs the face.
+                # When idle (or unreachable), periodically re-send the last
+                # state so a Pi screen that starts or reconnects after us
+                # still syncs the face without waiting for a face change.
                 if snapshot is None and self.heartbeat > 0:
                     if time.monotonic() - self._last_sent_at >= self.heartbeat:
                         snapshot = self._last_snapshot
             if snapshot is None:
                 continue
-            self._post(snapshot)
+            self._post(snapshot, url)
 
-    def _post(self, snapshot: dict) -> None:
+    def _post(self, snapshot: dict, url: str) -> None:
         data = json.dumps(snapshot).encode("utf-8")
         request = urllib.request.Request(
-            self.url,
+            url,
             data=data,
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -96,12 +142,21 @@ class FaceMirrorClient:
             with urllib.request.urlopen(request, timeout=self.timeout):
                 pass
             self._last_sent_at = time.monotonic()
-            if not self._ever_ok:
-                self._ever_ok = True
-            self.status = f"face mirror: streaming to {self.url}"
+            self.status = f"face mirror: streaming to {url}"
+            if self._reachable is not True:
+                self._reachable = True
+                print(f"Iris face mirror: robot Pi screen connected at {url}")
         except (urllib.error.URLError, OSError, ValueError) as exc:
             self._last_sent_at = time.monotonic()
-            self.status = f"face mirror: unreachable ({exc.__class__.__name__})"
+            reason = exc.__class__.__name__
+            self.status = f"face mirror: unreachable ({reason})"
+            if self._reachable is not False:
+                self._reachable = False
+                print(
+                    f"Iris face mirror: cannot reach {url} ({reason}). "
+                    "Start it on the robot with 'iris-face-mirror --serve --fullscreen'; "
+                    "I will keep retrying in the background."
+                )
 
 
 def mirror_url_from_base(base: str, *, port: int = DEFAULT_PORT, path: str = DEFAULT_PATH) -> str:
@@ -193,7 +248,12 @@ def run_face_mirror_server(
     hide_cursor: bool = True,
 ) -> int:
     """Render the Iris face on this machine and apply snapshots received over HTTP."""
-    from iris_desktop.face import FaceWindow
+    # Use the same face renderer as the desktop app (face v2 by default,
+    # IRIS_FACE_V1=1 falls back to the classic face) so both screens match.
+    if os.getenv("IRIS_FACE_V1", "").strip().lower() in {"1", "true", "yes", "on"}:
+        from iris_desktop.face import FaceWindow
+    else:
+        from iris_desktop.face_v2 import FaceWindowV2 as FaceWindow
 
     face = FaceWindow(width, height, fullscreen, display, video_driver, hide_cursor)
     handler = _make_handler(face, path)

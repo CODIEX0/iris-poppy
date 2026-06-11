@@ -400,6 +400,10 @@ class RestPoppyBodyController(BodyController):
         expected_motors = set(self._joint_limits_deg.keys())
         self.missing_motors = frozenset(expected_motors - self.motor_names) if expected_motors else frozenset()
         self._move_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        # Last commanded target per motor, used to estimate movement size so the
+        # low-level goto gate can stretch durations to a safe speed.
+        self._last_commanded_deg: dict[str, float] = {}
+        self._limit_warn_at: dict[str, float] = {}
         self._last_idle_motion_at = 0.0
         self._last_posture_correction_at = 0.0
         self.current_mood = "calm"
@@ -573,7 +577,10 @@ class RestPoppyBodyController(BodyController):
         before = self._present_positions(self.motor_names)
         encoded_name = urllib.parse.quote(record_name, safe="")
         path = f"/records/{encoded_name}/play.json"
-        speed = max(0.1, min(float(speed_scale or 1.0), 4.0))
+        # Cap playback speed conservatively: recorded moves were captured at
+        # 1.0x and cannot be re-validated locally, so never play them faster
+        # than a gentle 1.5x even when the user asks for a fast move.
+        speed = max(0.1, min(float(speed_scale or 1.0), 1.5))
         self._post(path, {"speed": f"{speed:.3f}"})
         self._last_motion_verified = self._wait_for_motion_change(before, self.motor_names, 3.0)
 
@@ -611,39 +618,40 @@ class RestPoppyBodyController(BodyController):
         self._last_motion_verified = self._motion_changed(before, after)
 
     def goto(self, names: Iterable[str], positions_rad: Iterable[float], duration: float) -> None:
-        """Send radian targets after filtering damaged or unavailable motors."""
-        valid_names = []
-        valid_positions = []
-        for name, position_rad in zip(names, positions_rad):
-            if name not in self.motor_names or name in self.disabled_motors:
-                continue
-            valid_names.append(name)
-            valid_positions.append(math.degrees(float(position_rad)))
-        if not valid_names:
-            return
-        for name in valid_names:
-            self._enable_motor(name)
-        self._post(
-            "/motors/goto.json",
-            {
-                "motors": valid_names,
-                "positions": valid_positions,
-                "duration": f"{max(0.05, float(duration)):.3f}",
-                "wait": "false",
-            },
-        )
+        """Send radian targets through the guarded low-level goto gate."""
+        self._send_goto(list(names), [math.degrees(float(value)) for value in positions_rad], duration)
 
     def goto_degrees(self, names: Iterable[str], positions_deg: Iterable[float], duration: float) -> None:
-        """Send degree targets after filtering damaged or unavailable motors."""
-        valid_names = []
-        valid_positions = []
+        """Send degree targets through the guarded low-level goto gate."""
+        self._send_goto(list(names), [float(value) for value in positions_deg], duration)
+
+    def _send_goto(self, names: list[str], positions_deg: list[float], duration: float) -> None:
+        """Final safety gate in front of ``/motors/goto.json``.
+
+        Every motor target passes through here, no matter which higher-level
+        path produced it. The gate:
+
+        * drops damaged, unavailable, and critically overheated motors;
+        * clamps each target into the motor's configured joint limits;
+        * stretches the duration so no motor exceeds ``GLOBAL_MAX_SPEED_DPS``,
+          which keeps malformed moves or tiny durations from whipping joints.
+        """
+        valid_names: list[str] = []
+        valid_positions: list[float] = []
+        skipped_hot: list[str] = []
         for name, position_deg in zip(names, positions_deg):
             if name not in self.motor_names or name in self.disabled_motors:
                 continue
+            if name in self._critical_motors:
+                skipped_hot.append(name)
+                continue
             valid_names.append(name)
-            valid_positions.append(float(position_deg))
+            valid_positions.append(self._clamp_to_limits(name, float(position_deg)))
+        if skipped_hot:
+            print(f"Iris body: skipping overheated motors {', '.join(sorted(skipped_hot))} until they cool down")
         if not valid_names:
             return
+        duration = self._safe_duration(valid_names, valid_positions, duration)
         for name in valid_names:
             self._enable_motor(name)
         self._post(
@@ -651,10 +659,53 @@ class RestPoppyBodyController(BodyController):
             {
                 "motors": valid_names,
                 "positions": valid_positions,
-                "duration": f"{max(0.05, float(duration)):.3f}",
+                "duration": f"{duration:.3f}",
                 "wait": "false",
             },
         )
+        for name, position in zip(valid_names, valid_positions):
+            self._last_commanded_deg[name] = position
+
+    def _clamp_to_limits(self, name: str, position_deg: float) -> float:
+        """Clamp a target into the motor's joint limits from the capabilities file."""
+        limits = self._joint_limits_deg.get(name)
+        if not limits:
+            return position_deg
+        low, high = limits
+        clamped = min(max(position_deg, low), high)
+        if abs(clamped - position_deg) > 1.0:
+            now = time.monotonic()
+            if now - self._limit_warn_at.get(name, 0.0) >= 5.0:
+                self._limit_warn_at[name] = now
+                print(f"Iris body: clamped {name} target {position_deg:.1f} deg into safe range [{low:.0f}, {high:.0f}]")
+        return clamped
+
+    def _safe_duration(self, names: list[str], positions_deg: list[float], duration: float) -> float:
+        """Stretch the duration so the fastest motor stays under the speed cap."""
+        duration = max(0.05, float(duration))
+        start_positions = self._known_positions(names)
+        max_delta = 0.0
+        for name, target in zip(names, positions_deg):
+            start = start_positions.get(name)
+            if start is None:
+                continue
+            max_delta = max(max_delta, abs(target - start))
+        if max_delta <= 0.0:
+            return duration
+        min_duration = max_delta / GLOBAL_MAX_SPEED_DPS
+        if min_duration > duration:
+            if min_duration > duration * 1.5:
+                print(f"Iris body: slowing a {max_delta:.0f} deg move to {min_duration:.2f}s to protect the motors")
+            return min_duration
+        return duration
+
+    def _known_positions(self, names: list[str]) -> dict[str, float]:
+        """Best-known current position per motor (last command, encoders, or rest)."""
+        missing = [name for name in names if name not in self._last_commanded_deg]
+        if missing:
+            for name, value in self._present_positions(missing).items():
+                self._last_commanded_deg[name] = value
+        return {name: self._last_commanded_deg.get(name, self._rest_pose_deg.get(name, 0.0)) for name in names}
 
     def go_compliant(self) -> None:
         for name in list(self._enabled_motors):

@@ -126,6 +126,40 @@ class DeepgramAgent:
         except Exception:
             return
 
+    def update_prompt(self, prompt: str) -> bool:
+        """Thread-safe: replace the agent prompt with fresh sensor context.
+
+        Used by the live vision streamer to keep the agent's camera knowledge
+        current. Returns False when the websocket is down so callers can retry
+        later instead of losing the update.
+        """
+        text = (prompt or "").strip()
+        if not text or text == self._last_prompt_context:
+            return False
+        loop = self._loop
+        if loop is None or self._websocket is None or loop.is_closed():
+            return False
+        try:
+            loop.call_soon_threadsafe(self._schedule_prompt_update, text)
+        except RuntimeError:
+            return False
+        return True
+
+    def _schedule_prompt_update(self, prompt: str) -> None:
+        websocket = self._websocket
+        if websocket is None:
+            return
+        asyncio.ensure_future(self._send_prompt_update(websocket, prompt))
+
+    async def _send_prompt_update(self, websocket, prompt: str) -> None:
+        if prompt == self._last_prompt_context:
+            return
+        self._last_prompt_context = prompt
+        try:
+            await websocket.send(json.dumps({"type": "UpdatePrompt", "prompt": prompt}))
+        except Exception:
+            return
+
     async def run(self) -> None:
         """Connect, stream microphone audio, receive agent events, and reconnect."""
         self._loop = asyncio.get_running_loop()
