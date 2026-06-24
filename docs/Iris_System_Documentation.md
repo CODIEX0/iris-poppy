@@ -1,5 +1,5 @@
 # Iris System Documentation
-
+aff2ff01e89a3045cee52ce1377edcbb327306f7
 Desktop/Poppy Runtime Documentation
 
 Current scope: Iris is a desktop runtime for a Poppy Humanoid robot. The current repository focuses on voice, face, camera vision, local and online brain models, Deepgram online conversation, offline speech services, and guarded Poppy REST body control. The separate web app, ROS 2 stack, generated build artifacts, release packages, computer-use agent, kid activity skills, and older educational demos have been removed from the active source tree.

@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -126,16 +127,23 @@ class MotionCodePlanner:
                 )
             )
         executed = False
+        started = False
         labels: list[str] = []
         for action in actions:
             moved, label = self._run_action(action)
-            executed = executed or moved
             labels.append(label)
+            if moved:
+                started = True
+                executed = self.body.wait_for_current_motion(_movement_confirmation_timeout()) or executed
         action_text = ", ".join(label for label in labels if label) or "movement code"
         if executed:
-            spoken = f"I wrote safe movement code and started {action_text}."
-            prompt = f"LOCAL MOVEMENT CODE ran through the safe validator using {model}:\n{code}\nStatus: {self.body.status}"
+            spoken = f"I wrote safe movement code and confirmed {action_text} on the robot encoders."
+            prompt = f"LOCAL MOVEMENT CODE ran through the safe validator using {model}:\n{code}\nStatus: encoder confirmation succeeded. {self.body.status}"
             emotion = "excited"
+        elif started:
+            spoken = f"I wrote movement code, but I do not have robot encoder confirmation: {self.body.status}."
+            prompt = f"LOCAL MOVEMENT CODE was safe but the robot did not confirm movement on its encoders: {self.body.status}. Code:\n{code}"
+            emotion = "thinking"
         else:
             spoken = f"I wrote movement code, but {self.body.status}."
             prompt = f"LOCAL MOVEMENT CODE was safe but did not start: {self.body.status}. Code:\n{code}"
@@ -250,8 +258,15 @@ class MotionCodePlanner:
             return self.body.create_move(action.description, action.mood), action.description or "a new safe move"
         if action.method == "wait":
             time.sleep(action.seconds)
-            return True, "a short pause"
+            return False, "a short pause"
         return False, action.method
+
+
+def _movement_confirmation_timeout() -> float:
+    try:
+        return max(0.5, float(os.getenv("IRIS_BODY_CONFIRM_TIMEOUT", "20")))
+    except ValueError:
+        return 20.0
 
 
 def _looks_like_movement_request(text: str) -> bool:

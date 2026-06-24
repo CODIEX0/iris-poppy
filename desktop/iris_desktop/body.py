@@ -89,6 +89,12 @@ class BodyController:
     def create_move(self, request: str, mood: str = "curious") -> bool:
         return False
 
+    def wait_for_current_motion(self, timeout_sec: float | None = None) -> bool:
+        return False
+
+    def last_motion_verified(self) -> bool:
+        return False
+
     def scan_health(self) -> HealthReport:
         return HealthReport(spoken="My body controller is turned off, so I can't scan my motors right now.", ok=False)
 
@@ -194,6 +200,18 @@ class ReconnectingRestPoppyBodyController(BodyController):
 
     def health_spoken(self) -> str:
         return self.scan_health().spoken
+
+    def wait_for_current_motion(self, timeout_sec: float | None = None) -> bool:
+        thread = self._active_thread
+        if thread is not None and thread.is_alive():
+            thread.join(None if timeout_sec is None else max(0.0, float(timeout_sec)))
+        if thread is not None and thread.is_alive():
+            return False
+        return self.last_motion_verified()
+
+    def last_motion_verified(self) -> bool:
+        controller = self._controller
+        return bool(controller is not None and controller.last_motion_verified())
 
     def play_pose(self, targets: dict[str, float], duration: float = 0.7) -> bool:
         if not targets:
@@ -305,9 +323,11 @@ class ReconnectingRestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 controller = self._controller or self._connect()
+                controller._last_motion_verified = False
                 controller._play_gesture(name, speed_scale)
                 if controller._last_motion_verified:
                     controller.status = f"Poppy REST body connected at {controller.base_url}"
+                    print(f"Iris body: verified move {name} on robot encoders")
                 else:
                     controller.status = "Poppy accepted the move, but encoder positions did not change"
                     print(f"Iris body: {controller.status}")
@@ -320,9 +340,11 @@ class ReconnectingRestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 controller = self._controller or self._connect()
+                controller._last_motion_verified = False
                 controller._play_pose(targets, duration)
                 if controller._last_motion_verified:
                     controller.status = f"Poppy REST body connected at {controller.base_url}"
+                    print("Iris body: verified pose on robot encoders")
                 else:
                     controller.status = "Poppy accepted the pose goals, but encoder positions did not change"
                     print(f"Iris body: {controller.status}")
@@ -335,7 +357,10 @@ class ReconnectingRestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 controller = self._controller or self._connect()
+                controller._last_motion_verified = False
                 controller._create_and_run_move(request, mood)
+                if controller._last_motion_verified:
+                    print(f"Iris body: verified generated move for {request} on robot encoders")
                 self.status = controller.status
         except Exception as exc:
             self.status = f"Poppy REST body unavailable: {exc}"
@@ -453,6 +478,7 @@ class RestPoppyBodyController(BodyController):
             return False
         if not self._scan_before_motion():
             return False
+        self._last_motion_verified = False
         thread = threading.Thread(target=self._play_pose_thread, args=(targets, duration), daemon=True)
         self._active_thread = thread
         thread.start()
@@ -475,6 +501,7 @@ class RestPoppyBodyController(BodyController):
             return False
         if not self._scan_before_motion():
             return False
+        self._last_motion_verified = False
         thread = threading.Thread(target=self._play_gesture_thread, args=(name, speed_scale), daemon=True)
         self._active_thread = thread
         thread.start()
@@ -486,10 +513,22 @@ class RestPoppyBodyController(BodyController):
             return False
         if not self._scan_before_motion():
             return False
+        self._last_motion_verified = False
         thread = threading.Thread(target=self._create_move_thread, args=(request, mood), daemon=True)
         self._active_thread = thread
         thread.start()
         return True
+
+    def wait_for_current_motion(self, timeout_sec: float | None = None) -> bool:
+        thread = self._active_thread
+        if thread is not None and thread.is_alive():
+            thread.join(None if timeout_sec is None else max(0.0, float(timeout_sec)))
+        if thread is not None and thread.is_alive():
+            return False
+        return self.last_motion_verified()
+
+    def last_motion_verified(self) -> bool:
+        return bool(self._last_motion_verified)
 
     def close(self) -> None:
         self._monitor_stop.set()
@@ -509,10 +548,12 @@ class RestPoppyBodyController(BodyController):
                 self._play_gesture(name, speed_scale)
                 if self._last_motion_verified:
                     self.status = f"Poppy REST body connected at {self.base_url}"
+                    print(f"Iris body: verified move {name} on robot encoders")
                 else:
                     self.status = "Poppy accepted the move, but encoder positions did not change"
                     print(f"Iris body: {self.status}")
         except Exception as exc:
+            self._last_motion_verified = False
             self.status = f"Poppy body move failed: {exc}"
             print(f"Iris body: {self.status}")
 
@@ -522,10 +563,12 @@ class RestPoppyBodyController(BodyController):
                 self._play_pose(targets, duration)
                 if self._last_motion_verified:
                     self.status = f"Poppy REST body connected at {self.base_url}"
+                    print("Iris body: verified pose on robot encoders")
                 else:
                     self.status = "Poppy accepted the pose goals, but encoder positions did not change"
                     print(f"Iris body: {self.status}")
         except Exception as exc:
+            self._last_motion_verified = False
             self.status = f"Poppy body pose failed: {exc}"
             print(f"Iris body: {self.status}")
 
@@ -533,7 +576,10 @@ class RestPoppyBodyController(BodyController):
         try:
             with self._play_lock:
                 self._create_and_run_move(request, mood)
+                if self._last_motion_verified:
+                    print(f"Iris body: verified generated move for {request} on robot encoders")
         except Exception as exc:
+            self._last_motion_verified = False
             self.status = f"Poppy body move failed: {exc}"
             print(f"Iris body: {self.status}")
 
@@ -563,15 +609,17 @@ class RestPoppyBodyController(BodyController):
         if not names or not times or len(times) != len(positions):
             raise RuntimeError(f"bad move format for {name}")
         before = self._present_positions(names)
+        motion_seen = False
         previous_t = 0.0
         for index, row in enumerate(positions):
             target_t = times[index]
             duration = 0.12 if index == 0 else max(self.command_period, target_t - previous_t)
             self.goto(names, [float(value) for value in row], duration)
             time.sleep(duration)
+            motion_seen = motion_seen or self._motion_changed(before, self._present_positions(names))
             previous_t = target_t
         after = self._present_positions(names)
-        self._last_motion_verified = self._motion_changed(before, after)
+        self._last_motion_verified = motion_seen or self._motion_changed(before, after)
 
     def _play_rest_record(self, record_name: str, speed_scale: float = 1.0) -> None:
         before = self._present_positions(self.motor_names)
@@ -733,10 +781,10 @@ class RestPoppyBodyController(BodyController):
 
     def _motion_changed(self, before: dict[str, float], after: dict[str, float], threshold_deg: float = 2.0) -> bool:
         if not before or not after:
-            return True
+            return False
         common = set(before).intersection(after)
         if not common:
-            return True
+            return False
         return any(abs(after[name] - before[name]) >= threshold_deg for name in common)
 
     def _enable_motor(self, name: str) -> None:
@@ -1032,6 +1080,7 @@ class RestPoppyBodyController(BodyController):
         previous_positions = {name: self._rest_pose_deg.get(name, 0.0) for name in used_names}
         previous_t = 0.0
         before = self._present_positions(used_names)
+        motion_seen = False
         for index, frame in enumerate(keyframes):
             if not isinstance(frame, dict):
                 continue
@@ -1052,6 +1101,7 @@ class RestPoppyBodyController(BodyController):
             duration = max(min_duration, delta_t / max(0.2, min(float(speed_scale or 1.0), 4.0) * style_speed))
             self.goto_degrees(target_positions.keys(), target_positions.values(), duration)
             time.sleep(duration)
+            motion_seen = motion_seen or self._motion_changed(before, self._present_positions(used_names))
             previous_positions.update(target_positions)
             previous_t = target_t
         if bool(move.get("return_to_rest", True)) and not bool(move.get("loop", False)):
@@ -1063,7 +1113,7 @@ class RestPoppyBodyController(BodyController):
             move["quarantine_runs_remaining"] = max(0, quarantine_runs - 1)
             move_path.write_text(json.dumps(move, indent=2), encoding="utf-8")
         after = self._present_positions(used_names)
-        self._last_motion_verified = self._motion_changed(before, after)
+        self._last_motion_verified = motion_seen or self._motion_changed(before, after)
         move_mood = str(move.get("mood") or "").strip().lower()
         if move_mood in MOOD_STYLE:
             self.current_mood = move_mood
@@ -1082,6 +1132,10 @@ class RestPoppyBodyController(BodyController):
         move_path.write_text(json.dumps(move, indent=2), encoding="utf-8")
         self.status = f"Watch me {move.get('description', 'move')}"
         self._play_canonical_move(move, move_path, 1.0)
+        if self._last_motion_verified:
+            self.status = f"Poppy REST body connected at {self.base_url}"
+        else:
+            self.status = "Poppy accepted the generated move, but encoder positions did not change"
 
     def _resolve_base_url(self, value: str) -> tuple[str, set[str]]:
         errors = []
@@ -1438,6 +1492,43 @@ MOVE_ALIASES: dict[str, tuple[str, ...]] = {
     "calm_down": ("calm down", "settle down", "easy", "slow down gesture"),
 }
 
+MOVE_ACTION_WORDS = frozenset(
+    {
+        "bend",
+        "call",
+        "clap",
+        "cross",
+        "curl",
+        "dab",
+        "do",
+        "flex",
+        "fold",
+        "give",
+        "hug",
+        "kick",
+        "lift",
+        "look",
+        "lower",
+        "make",
+        "nod",
+        "open",
+        "play",
+        "point",
+        "present",
+        "push",
+        "raise",
+        "run",
+        "salute",
+        "shake",
+        "show",
+        "straighten",
+        "stretch",
+        "swing",
+        "turn",
+        "wave",
+    }
+)
+
 _CAPABILITY_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -1462,8 +1553,7 @@ def _match_recorded_move(normalized: str, moves_dir: str | Path | None, extra_mo
     )
     matches: list[tuple[int, int, str]] = []
     for name in sorted(moves, key=len, reverse=True):
-        aliases = {name.replace("_", " "), name.replace("-", " "), name}
-        aliases.update(MOVE_ALIASES.get(name, ()))
+        aliases = _move_aliases(name, moves_dir)
         for alias in sorted(aliases, key=len, reverse=True):
             alias = re.sub(r"\s+", " ", alias.lower()).strip()
             if not alias:
@@ -1475,6 +1565,58 @@ def _match_recorded_move(normalized: str, moves_dir: str | Path | None, extra_mo
     if not matches:
         return None
     return max(matches)[2]
+
+
+def _move_aliases(name: str, moves_dir: str | Path | None) -> set[str]:
+    safe_name = _safe_move_name(name)
+    aliases = {safe_name, safe_name.replace("_", " "), safe_name.replace("-", " ")}
+    aliases.update(MOVE_ALIASES.get(safe_name, ()))
+    aliases.update(_generated_move_aliases(safe_name))
+    aliases.update(_move_file_aliases(safe_name, moves_dir))
+    return {alias for alias in aliases if alias}
+
+
+def _generated_move_aliases(name: str) -> set[str]:
+    phrase = re.sub(r"[_-]+", " ", name).strip()
+    if not phrase:
+        return set()
+    words = phrase.split()
+    aliases = {phrase, f"do {phrase}", f"perform {phrase}", f"show me {phrase}", f"try {phrase}"}
+    if len(words) > 1 and words[0] in MOVE_ACTION_WORDS:
+        rest = " ".join(words[1:])
+        aliases.update({f"{words[0]} your {rest}", f"{words[0]} my {rest}", f"please {words[0]} {rest}"})
+    return aliases
+
+
+def _move_file_aliases(name: str, moves_dir: str | Path | None) -> set[str]:
+    if not moves_dir:
+        return set()
+    path = Path(moves_dir).expanduser() / f"{name}.json"
+    if not path.exists():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    aliases: set[str] = set()
+    for key in ("name", "description"):
+        value = str(payload.get(key) or "").strip().lower()
+        if value:
+            aliases.add(value)
+            aliases.update(_generated_move_aliases(value))
+    for key in ("aliases", "keywords", "phrases", "triggers"):
+        values = payload.get(key, ())
+        if isinstance(values, str):
+            values = [values]
+        if isinstance(values, list):
+            for value in values:
+                alias = str(value).strip().lower()
+                if alias:
+                    aliases.add(alias)
+                    aliases.update(_generated_move_aliases(alias))
+    return aliases
 
 
 def _combined_move_names(moves_dir: str | Path | None, extra_moves: Iterable[str] | None = None) -> tuple[str, ...]:

@@ -840,8 +840,9 @@ class RecentBodyCommandMemory:
         if self.last_text_had_command and self.last_command is not None:
             return (
                 f"Latest local movement command: {self.last_command.name}. "
-                "The local controller has already started or attempted that command. "
-                "Reply with one short acknowledgement and do not offer to repeat it unless the user explicitly says again or do that."
+                "The desktop runtime is checking and executing that command outside the language model. "
+                "Do not say the robot is moving, starting a move, or has done the move until a later local controller result says encoder confirmation succeeded. "
+                "If you answer before that result, say only that you are checking whether it can be done safely."
             )
         return (
             "Latest user text did not resolve to a local movement command. "
@@ -852,8 +853,10 @@ class RecentBodyCommandMemory:
     def _remember(self, command: BodyCommand, now: float) -> None:
         self.last_command = command
         self.last_text_had_command = True
+
+    def remember_executed(self, command: BodyCommand, now: float | None = None) -> None:
         self.last_executed_command = command
-        self.last_executed_at = now
+        self.last_executed_at = time.monotonic() if now is None else now
 
     def _available_moves(self) -> tuple[str, ...]:
         if self.body is None or not self.body.enabled:
@@ -922,6 +925,62 @@ def is_shutdown_confirmation(text: str) -> bool:
 def is_shutdown_cancel(text: str) -> bool:
     """Return True when the user cancels a pending shutdown request."""
     return bool(_SHUTDOWN_CANCEL_RE.search((text or "").lower()))
+
+
+def body_confirmation_timeout() -> float:
+    try:
+        return max(0.5, float(os.getenv("IRIS_BODY_CONFIRM_TIMEOUT", "20")))
+    except ValueError:
+        return 20.0
+
+
+def is_body_mode_command(command: BodyCommand) -> bool:
+    return command.name in {"enable_hanging_mode", "disable_hanging_mode"}
+
+
+def verified_body_reply(command: BodyCommand, report: object | None = None) -> str:
+    prefix = ""
+    if report is not None and getattr(report, "warnings", ()):
+        prefix = f"{getattr(report, 'spoken', '')} "
+    label = body_command_label(command)
+    if command.targets:
+        return f"{prefix}Confirmed on my motor encoders: I moved {label}."
+    return f"{prefix}Confirmed on my motor encoders: I completed {label}."
+
+
+def body_command_label(command: BodyCommand) -> str:
+    if command.name == "pose":
+        confirmation = command.confirmation.strip().rstrip(".")
+        for prefix in ("Carefully moving ", "Playing recorded move "):
+            if confirmation.startswith(prefix):
+                return confirmation[len(prefix) :]
+    return command.name.replace("_", " ")
+
+
+def unverified_body_reply(body: BodyController) -> str:
+    return f"I heard the movement command, but I do not have robot encoder confirmation: {body.status}."
+
+
+def inject_verified_body_result_later(
+    body: BodyController,
+    command_memory: RecentBodyCommandMemory,
+    command: BodyCommand,
+    report: object | None,
+    inject: Callable[[str], bool] | None,
+) -> None:
+    def wait_and_report() -> None:
+        verified = body.wait_for_current_motion(body_confirmation_timeout())
+        if verified:
+            command_memory.remember_executed(command)
+            print(f"Iris body: {command.name} (encoder verified)")
+            if inject is not None:
+                inject(verified_body_reply(command, report))
+            return
+        print(f"Iris body: {command.name} (not encoder verified: {body.status})")
+        if inject is not None:
+            inject(unverified_body_reply(body))
+
+    threading.Thread(target=wait_and_report, daemon=True).start()
 
 
 def on_deepgram_text(
@@ -1002,11 +1061,22 @@ def on_deepgram_text(
                 if inject is not None:
                     inject(report.spoken)
             moved = body.play_command(command)
-            print(f"Iris body: {command.name} ({'started' if moved else body.status})")
+            if moved and is_body_mode_command(command):
+                command_memory.remember_executed(command)
+                print(f"Iris body: {command.name} ({body.status})")
+                if inject is not None:
+                    inject(command.confirmation)
+            elif moved:
+                print(f"Iris body: {command.name} (accepted; waiting for encoder confirmation)")
+                inject_verified_body_result_later(body, command_memory, command, report, inject)
+            else:
+                print(f"Iris body: {command.name} ({body.status})")
+                if inject is not None:
+                    inject(f"I heard the movement command, but {body.status}.")
         else:
             movement_result = movement_planner.consume_last_result() or movement_planner.handle(text)
             if movement_result is not None:
-                print(f"Iris movement code: {movement_result.action} ({'started' if movement_result.executed else body.status})")
+                print(f"Iris movement code: {movement_result.action} ({'encoder verified' if movement_result.executed else body.status})")
         if needs_vision_context(text):
             print(f"Iris vision: {camera.describe_scene()}")
         face.set_state("thinking")
@@ -1025,7 +1095,10 @@ def online_prompt_context(camera: CameraTracker, body: BodyController, command_m
         prompt = f"{prompt}\n\n{command_memory.movement_prompt_hint()}"
         movement_result = movement_planner.handle(user_text)
         if movement_result is not None:
-            prompt = f"{prompt}\n\n{movement_result.prompt_context}\nReply with one short acknowledgement of the movement code result."
+            prompt = (
+                f"{prompt}\n\n{movement_result.prompt_context}\n"
+                "Only say the robot moved if this context says encoder confirmation succeeded; otherwise say the controller could not verify movement."
+            )
     context = vision_prompt_context(camera, user_text, wait_for_ai=False, online=True)
     if context is None:
         return prompt
@@ -1182,11 +1255,14 @@ def run_offline(args: argparse.Namespace, model_dir: Path, face: FaceWindow, cam
                     # Scan before moving so Iris warns about damaged or hot motors first.
                     report = body.scan_health() if body.enabled else None
                     moved = body.play_command(command)
-                    if moved:
-                        prefix = f"{report.spoken} " if report is not None and report.warnings else ""
-                        reply = Reply(f"{prefix}{command.confirmation}", command.emotion)
+                    if moved and is_body_mode_command(command):
+                        command_memory.remember_executed(command)
+                        reply = Reply(command.confirmation, command.emotion)
+                    elif moved and body.wait_for_current_motion(body_confirmation_timeout()):
+                        command_memory.remember_executed(command)
+                        reply = Reply(verified_body_reply(command, report), command.emotion)
                     else:
-                        reply = Reply(f"I heard the movement command, but {body.status}.", "thinking")
+                        reply = Reply(unverified_body_reply(body), "thinking")
                     say(reply)
                 elif (movement_result := movement_planner.handle(text)) is not None:
                     say(Reply(movement_result.spoken_reply, movement_result.emotion))
@@ -1250,8 +1326,9 @@ def runtime_prompt(body: BodyController) -> str:
         "When a requested gesture does not already exist, the local controller may synthesize a new safe upper-body move, validate it against joint limits and collision checks, run it slowly the first time, and save it for reuse. "
         "Thermal monitoring runs in the background, so motion may be slowed, reduced, or refused when motors are warm or too hot. "
         "Autonomous motion, wandering, and automatic walking are not available in this runtime. "
-        "When the user asks for one of those movements, the local controller will try to execute it asynchronously outside the language model. "
-        "Acknowledge movement briefly and do not say you are not connected to the robot body unless the controller reports a problem. "
+        "When the user asks for a movement, the local controller handles it outside the language model and reports back after motor encoder confirmation. "
+        "Do not claim you are moving, starting a move, or have completed a move unless that local controller result says encoder confirmation succeeded. "
+        "If the controller reports a problem or lacks encoder confirmation, say that plainly instead of pretending the move happened. "
         "For unsupported movements, suggest recording a new safe move or using a direct joint/body-part command that avoids disabled motors."
     )
 
