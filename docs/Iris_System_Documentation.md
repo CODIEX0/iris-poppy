@@ -383,6 +383,7 @@ Other available safe recorded moves in the source tree include:
 - lift both arms
 - lift left arm
 - lift right arm
+- macarina / macarena style upper-body move
 - nod
 - peekaboo
 - point forward

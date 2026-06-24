@@ -19,6 +19,8 @@ CAPABILITIES_FILE = PACKAGE_DIR / "config" / "body_capabilities.json"
 COMMAND_CASES = {
     "open both arms": "pose",
     "lift both hands": "lift_both_arms",
+    "do the macarina": "macarena",
+    "do the macarena dance": "macarena",
     "set head_z to 20 degrees": "pose",
 }
 BLOCKED_SPINE_COMMANDS = {
@@ -44,6 +46,7 @@ def main() -> int:
     _compile_python()
     _check_command_routing()
     _check_disabled_motors()
+    _check_canonical_moves()
     _check_motion_code_safety()
     _check_goto_filters_disabled_motors()
     print("motion software checks passed")
@@ -106,6 +109,28 @@ def _check_disabled_motors() -> None:
     if leftover:
         raise RuntimeError(f"recorded moves still reference damaged motors: {leftover}")
     print(f"damaged-motor safety ok: {sorted(disabled)}")
+
+
+def _check_canonical_moves() -> None:
+    """Validate package-local move JSON against the Poppy joint limits."""
+    import json
+
+    sys.path.insert(0, str(ROOT / "desktop"))
+    from iris_desktop.body import _validate_canonical_move
+    from iris_desktop.robot_config import joint_limits_degrees
+
+    capabilities = json.loads(CAPABILITIES_FILE.read_text(encoding="utf-8"))
+    joint_limits = joint_limits_degrees(capabilities)
+    motor_names = set(joint_limits)
+    failures: list[str] = []
+    for path in sorted(MOVES_DIR.glob("*.json")):
+        move = json.loads(path.read_text(encoding="utf-8"))
+        ok, reason = _validate_canonical_move(move, joint_limits, motor_names)
+        if not ok:
+            failures.append(f"{path.name}: {reason}")
+    if failures:
+        raise RuntimeError("canonical move validation failed: " + "; ".join(failures))
+    print(f"canonical moves ok: {len(list(MOVES_DIR.glob('*.json')))} files")
 
 
 def _check_motion_code_safety() -> None:

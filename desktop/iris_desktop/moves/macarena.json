@@ -1,0 +1,162 @@
+{
+  "name": "macarena",
+  "description": "Macarena-style upper-body move",
+  "aliases": [
+    "macarina",
+    "macarina dance",
+    "macarena dance",
+    "do the macarina",
+    "do the macarena"
+  ],
+  "mood": "excited",
+  "duration_s": 4.8,
+  "loop": false,
+  "return_to_rest": true,
+  "keyframes": [
+    {
+      "t": 0.0,
+      "positions": {
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_arm_z": 0.0,
+        "l_elbow_y": 0.0,
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_arm_z": 0.0,
+        "r_elbow_y": 0.0,
+        "head_y": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 0.6,
+      "positions": {
+        "l_shoulder_y": -42.0,
+        "l_shoulder_x": 10.0,
+        "l_arm_z": 0.0,
+        "l_elbow_y": -12.0,
+        "r_shoulder_y": -42.0,
+        "r_shoulder_x": -10.0,
+        "r_arm_z": 0.0,
+        "r_elbow_y": -12.0,
+        "head_y": -2.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 1.2,
+      "positions": {
+        "l_shoulder_y": -42.0,
+        "l_shoulder_x": 10.0,
+        "l_arm_z": 24.0,
+        "l_elbow_y": -18.0,
+        "r_shoulder_y": -42.0,
+        "r_shoulder_x": -10.0,
+        "r_arm_z": -24.0,
+        "r_elbow_y": -18.0,
+        "head_y": -2.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 1.8,
+      "positions": {
+        "l_shoulder_y": -35.0,
+        "l_shoulder_x": 22.0,
+        "l_arm_z": 30.0,
+        "l_elbow_y": -62.0,
+        "r_shoulder_y": -35.0,
+        "r_shoulder_x": -22.0,
+        "r_arm_z": -30.0,
+        "r_elbow_y": -62.0,
+        "head_y": -3.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 2.4,
+      "positions": {
+        "l_shoulder_y": -58.0,
+        "l_shoulder_x": 18.0,
+        "l_arm_z": 36.0,
+        "l_elbow_y": -74.0,
+        "r_shoulder_y": -58.0,
+        "r_shoulder_x": -18.0,
+        "r_arm_z": -36.0,
+        "r_elbow_y": -74.0,
+        "head_y": -5.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 3.0,
+      "positions": {
+        "l_shoulder_y": 5.0,
+        "l_shoulder_x": 28.0,
+        "l_arm_z": 35.0,
+        "l_elbow_y": -68.0,
+        "r_shoulder_y": 5.0,
+        "r_shoulder_x": -28.0,
+        "r_arm_z": -35.0,
+        "r_elbow_y": -68.0,
+        "head_y": -3.0,
+        "head_z": 7.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 3.55,
+      "positions": {
+        "l_shoulder_y": 5.0,
+        "l_shoulder_x": 28.0,
+        "l_arm_z": 35.0,
+        "l_elbow_y": -68.0,
+        "r_shoulder_y": 5.0,
+        "r_shoulder_x": -28.0,
+        "r_arm_z": -35.0,
+        "r_elbow_y": -68.0,
+        "head_y": -3.0,
+        "head_z": -7.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 4.1,
+      "positions": {
+        "l_shoulder_y": -35.0,
+        "l_shoulder_x": 24.0,
+        "l_arm_z": 18.0,
+        "l_elbow_y": -45.0,
+        "r_shoulder_y": -35.0,
+        "r_shoulder_x": -24.0,
+        "r_arm_z": -18.0,
+        "r_elbow_y": -45.0,
+        "head_y": -2.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    },
+    {
+      "t": 4.8,
+      "positions": {
+        "l_shoulder_y": 0.0,
+        "l_shoulder_x": 0.0,
+        "l_arm_z": 0.0,
+        "l_elbow_y": 0.0,
+        "r_shoulder_y": 0.0,
+        "r_shoulder_x": 0.0,
+        "r_arm_z": 0.0,
+        "r_elbow_y": 0.0,
+        "head_y": 0.0,
+        "head_z": 0.0
+      },
+      "max_speed_dps": 95.0
+    }
+  ],
+  "quarantine_runs_remaining": 1
+}

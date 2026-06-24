@@ -1403,7 +1403,6 @@ SPINE_DEPENDENT_GESTURES = frozenset(
         "lift_left_foot_high",
         "lift_right_foot_high",
         "look_around",
-        "macarena",
         "point_left",
         "point_right",
         "present_left",
